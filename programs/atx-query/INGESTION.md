@@ -1,0 +1,159 @@
+# Ingestion
+
+AI-assisted contribution intent: turn explicitly supplied civic archives into a
+verified, rerunnable keyword/semantic index without changing the originals or
+publishing operator data/configuration in this repository.
+
+## Requirements
+
+- Python 3.11+ and uv; `uv sync --frozen` installs the locked Python dependencies.
+- Docker/Manticore from this program's Compose service, or an explicitly supplied
+  Manticore 29.9-compatible HTTP origin. Native semantic inference uses its local
+  ONNX support; no paid embedding API or API key is required.
+- Poppler's `pdftotext` is recommended; PyMuPDF is a PDF fallback.
+- For legacy `.doc`: install `antiword` on Linux, or use macOS `textutil`.
+  Missing extractors fail explicitly rather than silently dropping files.
+
+Model weights/tokenizers download from Hugging Face on first use. Source documents
+are never fetched from their URLs. Document embedding inference runs locally on
+Apple MPS/CUDA when available, otherwise CPU; Manticore performs query inference.
+
+## Full run
+
+The paths below are examples relative to this program's directory. Supply your
+own archive files; `data/` is Git-ignored. Never commit original documents or
+runtime output.
+
+```sh
+uv sync --frozen
+docker compose up -d --wait
+uv run --frozen atx-query-ingest ingest \
+  --work-dir data/runtime \
+  --legistar-db data/example-archives/legistar/data/legistar.sqlite \
+  --legistar-db data/example-archives/newer-legistar/data/legistar.sqlite \
+  --civicclerk-db data/example-archives/travis/civicclerk.sqlite \
+  --documents data/example-archives/budget/proposed-budget.pdf
+```
+
+Repeat source flags as needed. `--documents` accepts an individual original or an
+originals-only directory; directories are recursive. It does not distinguish an
+original Markdown document from an analyst's Markdown report. Select individual
+PDFs when their neighboring files are derived analysis. Hidden directories,
+`node_modules`, and symlink traversal are excluded.
+
+Each `ingest` is a **complete snapshot of the supplied source set**, not an append
+operation. Supply all desired archives on every refresh; passing only a new meeting
+would publish only that subset. Existing snapshots are retained, not deleted.
+
+For relocated Legistar/CivicClerk archives, add explicit mappings. In this
+example, `/old/archive/documents` is a non-resolving placeholder for a prefix
+stored in an archive database, not a directory to create or read:
+
+```sh
+uv run --frozen atx-query-ingest prepare \
+  --work-dir data/runtime \
+  --legistar-db data/example-archives/legistar/data/legistar.sqlite \
+  --path-map /old/archive/documents=data/example-archives/documents
+```
+
+Longest-prefix mapping wins. No workstation paths, database locations, hostnames,
+credentials, or actual archive content are baked into the program.
+
+## Separate/checkpointed phases
+
+```sh
+# Same source flags as the complete run; no Manticore writes.
+uv run --frozen atx-query-ingest prepare --work-dir data/runtime \
+  --legistar-db data/example-archives/legistar/data/legistar.sqlite
+uv run --frozen atx-query-ingest encode --work-dir data/runtime
+uv run --frozen atx-query-ingest index --work-dir data/runtime \
+  --url http://127.0.0.1:9308 --table atx_documents
+```
+
+`prepare` validates output/source separation before writing, checks extraction-cache
+content checksums and extractor identity, deduplicates exact file bytes, preserves
+all source references and observed document/meeting dates, and chunks at page boundaries
+within 254 WordPiece tokens with 32-token overlap. Chunk IDs depend on document
+content/page/chunk text, not discovery order. Registered meeting/item metadata is
+also searchable. Related matter dates remain separately labeled metadata rather
+than being asserted as attachment dates. Public source URLs take precedence over
+local duplicate-copy URLs. Database reads are read-only transactions; archives are not migrated.
+
+`encode` uses normalized 384-D MiniLM document vectors. The default encoder is
+`sentence-transformers/all-MiniLM-L6-v2` at revision
+`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. A completed cache is hash-checked before
+reuse; partial encoding resumes only after checksum, shape and unit-normalization
+checks on the flushed prefix. Revision overrides must be immutable lowercase
+40-hex commit IDs, not branch/tag names. Preparation records tokenizer identity
+and encoding rejects a different tokenizer/model revision. A changed corpus is
+encoded as a new complete vector snapshot. `--device cpu` disables GPU selection.
+
+`index` builds an owned physical `atxq_<alias>_<snapshot>` table using idempotent
+bulk replacements, flushes/optimizes, checks row counts, and tests native ONNX
+query/document embedding compatibility. Only then does it update the stable
+`atx_documents` distributed-table alias, with read-back verification. Readers keep
+the previous snapshot during builds; failed builds do not replace it. An unchanged
+complete snapshot skips re-upload. Unrelated/plain tables are not overwritten.
+
+The default native query model is `Xenova/all-MiniLM-L6-v2`; its downloaded cache
+lives in the Manticore data volume. Preserve this cache with backups. Unlike the
+explicit encoder revision, the native model is selected by repository name; the
+self-match gate detects incompatible query/document weights before publication.
+Changing encoder/query models requires a compatible pair, a new snapshot and a
+successful gate. Speed and self-match are not human relevance validation.
+
+Only one ingestion writer per alias is supported. The work-directory file lock
+prevents overlapping runs using that directory, not writers on other hosts/workdirs.
+The script never drops old snapshots. Retained physical tables consume disk and
+can also retain index memory; repeated updates are not a promise of a fixed 1 GiB
+footprint while every old snapshot is kept. Inspect `SHOW CREATE TABLE atx_documents`
+and take backups before manually retiring old physical tables.
+
+## Runtime artifacts and failures
+
+Keep `--work-dir` outside the public checkout (or in its ignored `data/` directory).
+It must not be inside a `--documents` source tree. It contains original-derived
+text and provenance, not just disposable counters:
+
+- `manifest.json`, `corpus.jsonl`: frozen input identity, counts and searchable chunks.
+- `audit.jsonl`: duplicates/provenance, missing files, checksum mismatches,
+  unsupported/non-text files, extraction failures and not-downloaded references.
+- `extracted/`, `models/`: local extraction and model caches.
+- `vectors.npy`, `vectors.json`, `encoding-progress.json`: vectors/checkpoints.
+- `indexed.json`: verified target/snapshot and table status.
+- `runs/*.json`: unique run IDs, timestamps, success/failure and results.
+
+Missing downloaded files, hash mismatches and extraction errors abort before
+publication. Unsupported formats and image-only/empty PDFs are explicitly audited
+and excluded. No OCR is performed. PDF tables/reading order remain imperfect;
+source citations are essential. `page` is a physical PDF page, a slide/sheet for
+PPTX/XLSX, or a logical text unit otherwise; zero denotes inline meeting metadata.
+DOCX includes headers/footers/footnotes/endnotes as supplemental logical units, not
+rendered pages. Spreadsheet formulas are not evaluated.
+
+Use larger temporary Manticore CPU/RAM limits for large builds if needed; the
+1 GiB search default is not a proven index-build limit. Match `threads` in the
+Manticore config when changing its CPU quota, then restore serving limits after
+successful indexing. Neither source data nor deployment overrides belong here.
+
+## Query and test examples
+
+```sql
+SELECT id,title,body,source_url,page,provenance FROM atx_documents
+WHERE MATCH('nonprofit grants') LIMIT 10;
+SELECT id,title,body,source_url,page,knn_dist() FROM atx_documents
+WHERE knn(embedding,'programs that support people leaving homelessness',
+          {ef=1000,early_termination=0})
+LIMIT 10 OPTION embeddings_threads=1;
+SELECT id,title FROM atx_documents WHERE meeting_dates=20261008 LIMIT 10;
+```
+
+```sh
+uv run --frozen pytest -q
+# Explicit opt-in: creates/removes only a uniquely named Docker project/volume,
+# downloads real local model weights, and tests native semantic alias publication.
+ATX_QUERY_DOCKER_TESTS=1 uv run --frozen pytest -q tests/test_index_integration.py
+```
+
+No MCP frontend, scheduling, source backfill, public endpoint or authentication is
+implemented by this command. Those remain separate concerns.

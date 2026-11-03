@@ -1,0 +1,48 @@
+name: atx-query
+
+services:
+  manticore:
+    # Manticore 29.9.0; immutable multi-architecture manifest (ARM64 and AMD64).
+    image: manticoresearch/manticore@sha256:461b419739a2bbbffb4be0b32db26c41d7b435bf7fd1fce95b414ca5ccbb3775
+    command: ["searchd", "--config", "/etc/atx-query/manticore.conf", "--nodetach"]
+    restart: unless-stopped
+    cpus: "${MANTICORE_CPUS:-1}"
+    mem_limit: "${MANTICORE_MEMORY:-1g}"
+    # Docker's combined RAM+swap limit equals RAM: no additional swap.
+    memswap_limit: "${MANTICORE_MEMORY:-1g}"
+    stop_grace_period: 1m
+    ports:
+      - "127.0.0.1:${MANTICORE_HTTP_PORT:-9308}:9308"
+    volumes:
+      - manticore-data:/var/lib/manticore
+      # Outside /etc/manticoresearch: the image entrypoint chowns that tree.
+      - type: bind
+        source: ./manticore/manticore.conf
+        target: /etc/atx-query/manticore.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./manticore/healthcheck.sh
+        target: /etc/atx-query/healthcheck.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "bash", "/etc/atx-query/healthcheck.sh"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  manticore-data:

@@ -29,6 +29,7 @@ LLM contributions are acceptable, but will generally be heavily scrutinized. We 
 
 - [legistar-consume](programs/legistar-consume/README.md): Bun CLI for downloading public Austin Legistar meeting documents and recording metadata in SQLite.
 - [civicclerk-consume](programs/civicclerk-consume/README.md): Serial, rate-limit-aware Bun client for Travis County CivicClerk meeting metadata and PDFs.
+- [atx-query](programs/atx-query/README.md): Reusable Manticore search service and explicit archive ingestion for keyword/semantic search; search-provider and MCP implementation will follow.
 
 Each program currently retains its own dependencies, configuration, and commands.
 

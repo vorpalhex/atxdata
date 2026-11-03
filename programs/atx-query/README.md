@@ -1,0 +1,99 @@
+# atx-query
+
+Reusable search infrastructure for civic documents. This contribution is AI-assisted;
+its intent is to provide a reproducible Manticore service and explicit archive
+ingestion before implementing a search-provider API or an MCP frontend.
+
+Compose starts **only Manticore**, initially with an empty persistent data volume.
+It does not automatically create tables, download models, ingest data or start MCP/auth.
+The opt-in [ingestion CLI](INGESTION.md) indexes existing Legistar/CivicClerk archives
+and original documents for keyword and native semantic search. `mcp/src/` and
+`mcp/test/` remain reserved for future frontend work.
+
+## Start locally
+
+Requires Docker with Compose v2 supporting `up --wait`.
+
+```sh
+cd programs/atx-query
+# Optional: cp .env.example .env, then edit local resource/port settings.
+docker compose config --quiet
+docker compose up -d --wait
+curl --fail --silent --show-error --data-binary 'SHOW TABLES' \
+  'http://127.0.0.1:9308/sql?mode=raw'
+```
+
+The empty table list is expected. HTTP/SQL is published on loopback port 9308;
+change `MANTICORE_HTTP_PORT` if it is occupied. The MySQL protocol listens on
+9306 **inside the Compose network only**, for future provider/tooling use.
+No replication listeners are configured. No platform is forced: the pinned
+Manticore 29.9.0 manifest includes ARM64 and AMD64 images.
+
+There is no authentication here. Do not publish raw Manticore directly to the
+Internet or broaden the loopback binding without a separate security design.
+Future Compose services can connect to `http://manticore:9308` on the project
+network; a future authenticated MCP frontend should be the user-facing boundary.
+
+## Configuration and sizing
+
+- `compose.yaml`: one service, named data volume, bounded logs, SQL readiness check.
+- `manticore/manticore.conf`: real-time mode, persistent data directory, listeners,
+  one search worker and one embedding thread.
+- `manticore/healthcheck.sh`: actual SQL-over-HTTP probe using the image's Bash;
+  requires neither curl nor Python, a schema, nor optional Buddy features.
+- `.env.example`: optional local port and resource overrides. `.env` is Git-ignored.
+
+Defaults are a **1 GiB container RAM cap and 1 vCPU quota**, based on local
+keyword/native-semantic benchmarks. `memswap_limit` equals the RAM limit, so
+there is no additional container swap. CPU affinity is not pinned, for portability.
+If increasing `MANTICORE_CPUS`, also update `threads` in the mounted Manticore
+config; Compose does not interpolate this config file. The embedding thread
+setting remains explicit and can be tuned independently.
+
+These limits cover Manticore, not the OS, auth or MCP services. Index construction
+was benchmarked on a larger allocation; ingestion/rebuild feasibility at 1 GiB
+has not been established. Native semantic inference becomes available when a
+model-backed vector column is created by the explicit ingestion CLI; Compose itself
+does not choose/download a model. See INGESTION.md for model identities and caches.
+
+The config is mounted read-only **outside** `/etc/manticoresearch` and passed
+explicitly to `searchd`. The official entrypoint remains in use to initialize data
+ownership; its recursive chown must not touch a read-only tracked config. Ordinary
+server logs go to container stdout; full SQL query logging is not enabled.
+
+## Persistence and shutdown
+
+The project-scoped `manticore-data` volume holds tables, binlogs and downloaded
+models. The Compose project name defaults to `atx-query`; changing it selects a
+separate volume. Back up persistent data consistently before upgrades or migration.
+
+```sh
+docker compose logs --tail 100 manticore
+docker compose restart manticore
+docker compose down
+```
+
+`down` preserves data. **`down --volumes` deletes the index and model cache.**
+The image is pinned by digest; review and test deliberate version upgrades rather
+than automatically following `latest`.
+
+## Reproducible smoke test
+
+```sh
+python3 -B test_smoke.py
+```
+
+Uses only Python's standard library and Docker. It starts a uniquely named disposable
+project on a random loopback port, checks health and effective CPU/RAM limits,
+exercises lexical/vector lookup on two test fixtures, verifies persistence, then
+removes only its own containers/network/volume. It does not ingest actual data or
+start the default project. Local runtime verification is ARM64; AMD64 support is
+verified from the image manifest, not a runtime test on this workstation.
+
+## Generic implementation vs. practical deployment
+
+Keep reusable provider/frontend code and baseline configuration here. Keep actual
+corpora, secrets, hostnames, ingress/TLS/auth, backups and operator-specific overrides
+in a separate deployment repository. That repository can reference this Compose
+file and supply its own overrides/config mount; do not copy private settings back
+into this public baseline. No deployment repository is created by this scaffold.

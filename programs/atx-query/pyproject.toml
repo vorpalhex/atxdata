@@ -1,0 +1,25 @@
+[project]
+name = "atx-query"
+version = "0.1.0"
+description = "Reproducible civic-document ingestion for Manticore Search"
+requires-python = ">=3.11"
+dependencies = [
+  "httpx>=0.28,<1", "huggingface-hub>=0.34,<3", "numpy>=2,<3", "pymupdf>=1.26,<2",
+  "sentence-transformers>=5,<7", "striprtf>=0.0.29,<1", "tokenizers>=0.21,<1",
+]
+
+[project.scripts]
+atx-query-ingest = "atx_query.ingest:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
