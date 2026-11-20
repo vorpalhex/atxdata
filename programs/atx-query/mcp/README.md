@@ -28,16 +28,27 @@ Sessionless **2026-07-28 is deferred**, not advertised as supporting native
 session identity. It requires a separate identity/admission design before support.
 
 ```ts
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-const client = new Client({ name: 'civic-search', version: '1' });
-await client.connect(new StreamableHTTPClientTransport(
-  new URL('http://127.0.0.1:3000/mcp')
-));
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+const client = new Client({ name: "civic-search", version: "1" });
+await client.connect(
+  new StreamableHTTPClientTransport(new URL("http://127.0.0.1:3000/mcp")),
+);
 console.log(await client.listTools());
-const result = await client.callTool({ name: 'search_documents', arguments: {
-  query: 'public health grants', mode: 'semantic', corpus: 'council', limit: 10,
-  kind: 'agenda', date_from: '2026-01-01', date_to: '2026-12-31'
-}});
+const result = await client.callTool({
+  name: "search_documents",
+  arguments: {
+    query: "public health grants",
+    mode: "semantic",
+    corpus: "council",
+    limit: 10,
+    kind: "agenda",
+    date_from: "2026-01-01",
+    date_to: "2026-12-31",
+  },
+});
 await client.close();
 ```
 
@@ -60,13 +71,66 @@ incremental output are offered.
 
 ## Tool and backend boundary
 
-Only `search_documents` exists. Strict inputs: `query` is trimmed nonempty text,
+`search_documents` has strict inputs: `query` is trimmed nonempty text,
 at most 1024 UTF-16 units / 4096 UTF-8 bytes; `mode` is `keyword` (default) or
 `semantic`; `limit` defaults to 10, maximum 25. Optional `corpus` chooses a
 configured public label, not a table name. `kind` must be operator-allowlisted.
 Date filters are valid inclusive ISO dates, encoded against the existing
 `meeting_dates` MVA as YYYYMMDD. A **single date value** must be in the range.
-There is no pagination or offset parameter in this cut.
+There is no search pagination or offset parameter in this cut.
+
+`read_document_chunks` reads only existing indexed extracted text in the same
+configured public alias. Strict inputs (unknown fields rejected):
+
+- `document_id`: required, exactly `sha256:<64 lowercase hex>` or
+  `metadata:<64 lowercase hex>` as returned by search; no chunk ID, URL or path.
+- `corpus`: optional configured public label; defaults to the first configured
+  label, exactly like search. Physical table names are not accepted.
+- `start_chunk`: inclusive integer, default 0, range 0–4294967295.
+- `limit`: integer, default 5, range 1–10.
+
+Returns `{chunks, next_chunk}`. Each chunk contains `chunk_id` (an exact string,
+including uint64 IDs), `document_id`, `title`, `source_url`, `page`, `chunk_index`,
+`kind`, `meeting_dates`, `text` and `text_truncated`. No relevance score is
+invented. Text is capped at 8192 UTF-16 units per chunk; `text_truncated` explicitly
+indicates lost text. This endpoint cannot page within a truncated chunk.
+`next_chunk` is the first unreturned chunk index (or null). Pass it verbatim as
+`start_chunk` with the same corpus/document to continue; indices need not be
+contiguous. There is no total or existence claim: empty chunks means no matching
+indexed chunks at/after this position in this corpus. Null continuation means
+no further chunk was observed by this read, not that the archive or original
+file is complete. Stable keyset traversal assumes an unchanged index.
+
+The backend request is one structured `POST /search` to the configured alias,
+with `query.bool.must=[{equals:{document_id}},{range:{chunk_index:{gte:start_chunk}}}]`,
+`sort:[{chunk_index:"asc"}]`, and `limit:limit+1` (one sentinel). Only the same
+public citation/text source fields as search are requested; no embeddings or
+provenance. Upstream mismatched document IDs, duplicate/descending/out-of-range
+chunk indices are errors, not silently mixed context.
+
+Artificial example (replace with a document ID returned by search):
+
+```ts
+const context = await client.callTool({
+  name: "read_document_chunks",
+  arguments: {
+    corpus: "council",
+    document_id: "metadata:" + "a".repeat(64),
+    start_chunk: 0,
+    limit: 5,
+  },
+});
+```
+
+Context is extracted text, not unchanged original files, and may have gaps,
+flattened tables, redlines or OCR errors. Page 0 denotes metadata, not PDF page 1.
+Citation URLs are supplied references, not independently verified originals and
+are never fetched. Meeting dates are not approval/action/execution dates. A
+proposal, authorization, execution and spending are different statuses; a
+committee vote is not a council vote. The selected corpus is incomplete; missing
+records/types (including standalone minutes in the current corpus) are deferred.
+Neither search nor context establishes numerical comparisons, annual maxima,
+citywide completeness, adoption or rejection from a missing result.
 
 Searches use only structured Manticore `POST /search`: literal simple `match`
 with AND over title/body, never `query_string`, and native `knn` on `embedding`
@@ -91,7 +155,8 @@ Snippets are bounded extracted text, not purported original files.
 ## Admission, resource bounds and errors
 
 - Exact rolling 60 seconds, initially **200 per native session / 800 global**.
-  Every admitted keyword/semantic call costs one query, including failed,
+  Every admitted keyword/semantic/context call costs one query (one upstream
+  operation per call), including failed,
   timed-out or disconnected work. No retries or refunds.
 - One shared `SearchService`/admission authority serves all transports. Synchronous
   check-and-record checks both budgets and the **one backend search slot**
@@ -138,20 +203,20 @@ MCP_PUBLIC_ALIASES=council=atx_documents \
 MANTICORE_URL=http://127.0.0.1:9308 bun start
 ```
 
-| Variable | Default / requirement |
-| --- | --- |
-| `MCP_PUBLIC_ALIASES` | Required comma list `public_label=published_alias`; max 16 |
-| `MANTICORE_URL` | `http://manticore:9308`; HTTP(S) origin only, no credentials/path/query |
-| `MCP_HOST`, `MCP_PORT` | `127.0.0.1`, `3000`; image sets host `0.0.0.0` |
-| `MCP_ALLOWED_HOSTS` | `localhost,127.0.0.1`; hostnames without ports |
-| `MCP_ALLOWED_ORIGINS` | Empty; **exact full origins**, e.g. `https://search.example.org` |
-| `MCP_SESSION_RATE_LIMIT`, `MCP_GLOBAL_RATE_LIMIT` | `200`, `800`; positive bounded integers |
-| `MCP_STARTUP_HOLD_MS` | `60000`, minimum production hold 60000 |
-| `MCP_TEST_ALLOW_SHORT_HOLD` | Unset; `1` permits shorter disposable-test hold |
-| `MCP_SESSION_TTL_MS` | `3600000`; 60000–86400000, absolute monotonic lifetime |
-| `MCP_ISSUE_LIMIT`, `MCP_MAX_SESSIONS` | `120`, `4096` |
-| `MCP_TIMEOUT_MS`, `MCP_HTTP_LIMIT` | `5000`, `6000` |
-| `MCP_PUBLIC_KINDS` | `agenda,minutes,backup,transcript`; comma list |
+| Variable                                          | Default / requirement                                                   |
+| ------------------------------------------------- | ----------------------------------------------------------------------- |
+| `MCP_PUBLIC_ALIASES`                              | Required comma list `public_label=published_alias`; max 16              |
+| `MANTICORE_URL`                                   | `http://manticore:9308`; HTTP(S) origin only, no credentials/path/query |
+| `MCP_HOST`, `MCP_PORT`                            | `127.0.0.1`, `3000`; image sets host `0.0.0.0`                          |
+| `MCP_ALLOWED_HOSTS`                               | `localhost,127.0.0.1`; hostnames without ports                          |
+| `MCP_ALLOWED_ORIGINS`                             | Empty; **exact full origins**, e.g. `https://search.example.org`        |
+| `MCP_SESSION_RATE_LIMIT`, `MCP_GLOBAL_RATE_LIMIT` | `200`, `800`; positive bounded integers                                 |
+| `MCP_STARTUP_HOLD_MS`                             | `60000`, minimum production hold 60000                                  |
+| `MCP_TEST_ALLOW_SHORT_HOLD`                       | Unset; `1` permits shorter disposable-test hold                         |
+| `MCP_SESSION_TTL_MS`                              | `3600000`; 60000–86400000, absolute monotonic lifetime                  |
+| `MCP_ISSUE_LIMIT`, `MCP_MAX_SESSIONS`             | `120`, `4096`                                                           |
+| `MCP_TIMEOUT_MS`, `MCP_HTTP_LIMIT`                | `5000`, `6000`                                                          |
+| `MCP_PUBLIC_KINDS`                                | `agenda,minutes,backup,transcript`; comma list                          |
 
 No-Origin requests are supported for non-browser clients. An Origin, if supplied,
 must exactly match the configured allowlist. Forwarded host/IP/origin headers

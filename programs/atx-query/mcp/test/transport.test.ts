@@ -48,6 +48,7 @@ test("official native sessions, automatic headers, 200/800 before backend", asyn
     expect(c.getProtocolEra()).toBe("legacy");
     expect((await c.listTools()).tools.map((t) => t.name)).toEqual([
       "search_documents",
+      "read_document_chunks",
     ]);
     const search = (c: Client) =>
       c.callTool({ name: "search_documents", arguments: { query: "water" } });
@@ -75,42 +76,48 @@ test("official native sessions, automatic headers, 200/800 before backend", asyn
     upstream.stop(true);
   }
 }, 30_000);
-test("official client cancellation over real Bun HTTP releases slot without refund", async () => {
-  let started!: () => void;
-  const began = new Promise<void>((resolve) => (started = resolve));
-  const upstream = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch() {
-      started();
-      await Bun.sleep(200);
-      return Response.json({ hits: { hits: [] } });
-    },
-  });
-  const app = createApp(testConfig(upstream.url.origin));
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch: app.fetch,
-  });
-  let client: Client | undefined;
-  try {
-    client = await connect(server.url.origin);
-    const controller = new AbortController();
-    const pending = client.callTool(
-      { name: "search_documents", arguments: { query: "water" } },
-      { signal: controller.signal },
-    );
-    void began.then(() => controller.abort());
-    await expect(pending).rejects.toThrow();
-    for (let n = 0; n < 50 && app.stats().active; n++) await Bun.sleep(5);
-    expect(app.stats().active).toBe(0);
-    expect(app.stats().admitted).toBe(1);
-    expect(app.stats().upstreamFailures).toBe(1);
-  } finally {
-    await client?.close();
-    await app.close();
-    server.stop(true);
-    upstream.stop(true);
-  }
-});
+test.each([
+  { name: "search_documents", arguments: { query: "water" } },
+  {
+    name: "read_document_chunks",
+    arguments: { document_id: `sha256:${"a".repeat(64)}` },
+  },
+])(
+  "official client $name cancellation over real Bun HTTP releases slot without refund",
+  async (tool) => {
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => (started = resolve));
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch() {
+        started();
+        await Bun.sleep(200);
+        return Response.json({ hits: { hits: [] } });
+      },
+    });
+    const app = createApp(testConfig(upstream.url.origin));
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: app.fetch,
+    });
+    let client: Client | undefined;
+    try {
+      client = await connect(server.url.origin);
+      const controller = new AbortController();
+      const pending = client.callTool(tool, { signal: controller.signal });
+      void began.then(() => controller.abort());
+      await expect(pending).rejects.toThrow();
+      for (let n = 0; n < 50 && app.stats().active; n++) await Bun.sleep(5);
+      expect(app.stats().active).toBe(0);
+      expect(app.stats().admitted).toBe(1);
+      expect(app.stats().upstreamFailures).toBe(1);
+    } finally {
+      await client?.close();
+      await app.close();
+      server.stop(true);
+      upstream.stop(true);
+    }
+  },
+);

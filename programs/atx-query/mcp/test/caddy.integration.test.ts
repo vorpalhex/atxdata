@@ -116,6 +116,7 @@ test.skipIf(process.env.ATX_MCP_CADDY_TESTS !== "1")(
       );
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual([
         "search_documents",
+        "read_document_chunks",
       ]);
       const result = await client.callTool({
         name: "search_documents",

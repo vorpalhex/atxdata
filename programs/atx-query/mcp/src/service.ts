@@ -2,6 +2,8 @@ import { Admission, SearchError } from "./admission";
 import { boundedJson, buildQuery, inputSchema, project } from "./search";
 import type { Config } from "./config";
 import { SchemaCheck } from "./schema";
+import { documentInput, buildDocumentQuery, projectDocument } from "./document";
+import type { z } from "zod";
 export class SearchService {
   readonly admission: Admission;
   private shutdown = new AbortController();
@@ -19,19 +21,42 @@ export class SearchService {
   ) {
     this.admission = new Admission(c, clock);
   }
-  async search(raw: unknown, id: string, signal: AbortSignal) {
-    const parsed = inputSchema.safeParse(raw);
+  private validate<T>(schema: z.ZodType<T>, raw: unknown): T {
+    const parsed = schema.safeParse(raw);
     if (!parsed.success) {
       this.validationFailures++;
       throw new SearchError("invalid_input");
     }
-    const q = parsed.data;
+    return parsed.data;
+  }
+  async search(raw: unknown, id: string, signal: AbortSignal) {
+    const q = this.validate(inputSchema, raw);
     const body = buildQuery(q, this.c.aliases, this.c.kinds);
+    return this.execute(
+      body,
+      id,
+      signal,
+      (raw) => project(raw, q.mode, q.limit),
+      () => this.modes[q.mode]++,
+    );
+  }
+  async readDocument(raw: unknown, id: string, signal: AbortSignal) {
+    const q = this.validate(documentInput, raw);
+    const body = buildDocumentQuery(q, this.c.aliases);
+    return this.execute(body, id, signal, (raw) => projectDocument(raw, q));
+  }
+  private async execute<T>(
+    body: unknown,
+    id: string,
+    signal: AbortSignal,
+    projectResult: (raw: unknown) => T,
+    admitted = () => {},
+  ) {
     if (signal.aborted || this.shutdown.signal.aborted)
       throw new SearchError("cancelled");
     const release = this.admission.enter(id),
       start = this.clock();
-    this.modes[q.mode]++;
+    admitted();
     const deadline = AbortSignal.timeout(this.c.timeoutMs);
     try {
       const response = await fetch(this.c.backendUrl + "/search", {
@@ -41,7 +66,7 @@ export class SearchService {
         redirect: "error",
         signal: AbortSignal.any([signal, deadline, this.shutdown.signal]),
       });
-      const result = project(await boundedJson(response), q.mode, q.limit);
+      const result = projectResult(await boundedJson(response));
       if (Buffer.byteLength(JSON.stringify(result)) > 131_072)
         throw new SearchError("output_size");
       return result;

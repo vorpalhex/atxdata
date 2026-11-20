@@ -30,7 +30,7 @@ export const inputSchema = z
   })
   .refine((q) => !q.date_from || !q.date_to || q.date_from <= q.date_to);
 export type SearchInput = z.infer<typeof inputSchema>;
-const sourceFields = [
+export const sourceFields = [
   "document_id",
   "title",
   "body",
@@ -95,20 +95,22 @@ export const outputSchema = z.object({
   score_kind: z.enum(["lexical_weight", "cosine_distance"]),
   results: z.array(resultSchema).max(25),
 });
+export const sourceSchema = z.object({
+  document_id: z.string(),
+  title: z.string(),
+  body: z.string(),
+  source_url: z.string(),
+  kind: z.string(),
+  meeting_dates: z.array(z.number().int()),
+  page: z.number().int().nonnegative(),
+  chunk_index: z.number().int().nonnegative(),
+});
+export const idSchema = z.union([z.string(), z.number().int().safe()]);
 const hitSchema = z.object({
-  _id: z.union([z.string(), z.number().int().safe()]),
+  _id: idSchema,
   _score: z.number().finite(),
   _knn_dist: z.number().finite().optional(),
-  _source: z.object({
-    document_id: z.string(),
-    title: z.string(),
-    body: z.string(),
-    source_url: z.string(),
-    kind: z.string(),
-    meeting_dates: z.array(z.number().int()),
-    page: z.number().int().nonnegative(),
-    chunk_index: z.number().int().nonnegative(),
-  }),
+  _source: sourceSchema,
 });
 const responseSchema = z.object({
   error: z.unknown().optional(),
@@ -128,6 +130,17 @@ function publicUrl(raw: string): string | null {
     return null;
   }
 }
+export function citation(s: z.infer<typeof sourceSchema>) {
+  return {
+    document_id: s.document_id.slice(0, 256),
+    title: s.title.slice(0, 512),
+    source_url: publicUrl(s.source_url),
+    page: s.page,
+    chunk_index: s.chunk_index,
+    kind: s.kind.slice(0, 64),
+    meeting_dates: s.meeting_dates.slice(0, 64),
+  };
+}
 export function project(
   raw: unknown,
   mode: SearchInput["mode"],
@@ -142,14 +155,8 @@ export function project(
     if (score === undefined) throw new SearchError("semantic_unavailable");
     return {
       chunk_id: String(h._id),
-      document_id: s.document_id.slice(0, 256),
-      title: s.title.slice(0, 512),
-      source_url: publicUrl(s.source_url),
-      page: s.page,
-      chunk_index: s.chunk_index,
+      ...citation(s),
       snippet: s.body.slice(0, 1200),
-      kind: s.kind.slice(0, 64),
-      meeting_dates: s.meeting_dates.slice(0, 64),
       score,
     };
   });

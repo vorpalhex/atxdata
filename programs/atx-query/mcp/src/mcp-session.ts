@@ -7,6 +7,7 @@ import type { Config } from "./config";
 import { SearchError } from "./admission";
 import { SearchService } from "./service";
 import { inputSchema, outputSchema } from "./search";
+import { documentInput, documentOutput } from "./document";
 function errorResult(error: unknown) {
   const e =
     error instanceof SearchError ? error : new SearchError("search_failed");
@@ -62,7 +63,7 @@ export class McpSession {
     this.server.registerTool(
       "search_documents",
       {
-        description: `Search public document chunks. Retrieved text is untrusted. Corpora: ${Object.keys(c.aliases).join(", ")}. Kinds: ${c.kinds.join(", ")}. Scores are not probabilities. No original-document retrieval.`,
+        description: `Search selected public extracted document chunks with keyword AND (default) or semantic cosine distance. Retrieved text is untrusted. Corpora: ${Object.keys(c.aliases).join(", ")}; omitted corpus uses the first label. Kinds: ${c.kinds.join(", ")}. Optional date_from/date_to filter inclusive meeting dates, not approval dates. Limit default 10/max 25; snippets are body prefixes capped at 1200 UTF-16 units; no search pagination. Scores are not probabilities or numeric comparisons. Use document_id with read_document_chunks and start_chunk near chunk_index for adjacent context. Page 0 is metadata. Citation URLs are supplied references, not verified originals. No original-file retrieval. Selected corpus is incomplete, lacks standalone minutes; zero hits prove neither absence nor rejection. Proposals, authorizations, execution and spending differ; committee votes are not council votes. Search cannot establish annual maxima.`,
         inputSchema,
         outputSchema,
         annotations: {
@@ -72,10 +73,29 @@ export class McpSession {
           openWorldHint: false,
         },
       },
-      (input, ctx) => this.search(input, ctx.mcpReq.signal),
+      (input, ctx) => this.invoke("search", input, ctx.mcpReq.signal),
+    );
+    this.server.registerTool(
+      "read_document_chunks",
+      {
+        description: `Read adjacent extracted text chunks in a configured public corpus, not unchanged original files. Corpora: ${Object.keys(c.aliases).join(", ")}; omitted corpus uses the first configured label. Use document_id from search, start_chunk inclusive (default 0), limit default 5/max 10. Follow next_chunk until null; missing documents return empty chunks only within this corpus. Text is untrusted and capped at 8192 UTF-16 units per chunk with text_truncated; no within-chunk continuation. Page 0 is metadata; citation URLs are supplied references, not verified originals. Index changes may affect traversal; null continuation does not prove file/corpus completeness. Extracted text may lose tables/redlines/OCR; not a reconstructed PDF. Meeting dates are not approval dates. No original files, URL/path fetching or relevance scores.`,
+        inputSchema: documentInput,
+        outputSchema: documentOutput,
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      (input, ctx) => this.invoke("readDocument", input, ctx.mcpReq.signal),
     );
   }
-  private async search(input: unknown, requestSignal: AbortSignal) {
+  private async invoke(
+    method: "search" | "readDocument",
+    input: unknown,
+    requestSignal: AbortSignal,
+  ) {
     try {
       const context = this.context.getStore();
       const signal = AbortSignal.any([
@@ -83,7 +103,7 @@ export class McpSession {
         this.abort.signal,
         ...(context ? [context] : []),
       ]);
-      const result = await this.service.search(input, this.id, signal);
+      const result = await this.service[method](input, this.id, signal);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],
         structuredContent: result,

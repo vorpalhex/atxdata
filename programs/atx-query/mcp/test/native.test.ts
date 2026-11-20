@@ -38,6 +38,14 @@ test("standard client initializes and searches with only MCP URL", async () => {
         })
       ).isError,
     ).not.toBe(true);
+    expect(
+      (
+        await client.callTool({
+          name: "read_document_chunks",
+          arguments: { document_id: `metadata:${"a".repeat(64)}` },
+        })
+      ).structuredContent,
+    ).toEqual({ chunks: [], next_chunk: null });
     expect(transport.sessionId).toBeString();
     expect(client.getNegotiatedProtocolVersion()).toBe("2025-11-25");
   } finally {

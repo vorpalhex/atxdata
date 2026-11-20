@@ -105,46 +105,68 @@ test("malformed handshake frees capacity and shutdown cannot resurrect pending i
   expect((await response).status).toBe(503);
   expect((await request(pending)).status).toBe(503);
 });
-test("DELETE during an active search settles the HTTP request and retains spent budget", async () => {
-  let started!: () => void;
-  const began = new Promise<void>((r) => (started = r));
-  const upstream = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch() {
-      started();
-      await Bun.sleep(100);
-      return Response.json({ hits: { hits: [] } });
+for (const action of ["DELETE", "expiry", "shutdown"])
+  test.each([
+    { name: "search_documents", arguments: { query: "water" } },
+    {
+      name: "read_document_chunks",
+      arguments: { document_id: `metadata:${"a".repeat(64)}` },
     },
-  });
-  const app = createApp(options({ MANTICORE_URL: upstream.url.origin }));
-  try {
-    const id = await initialize(app);
-    const pending = request(
-      app,
-      {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: { name: "search_documents", arguments: { query: "water" } },
-      },
-      id,
-    );
-    await began;
-    expect((await request(app, {}, id, "DELETE")).status).toBe(200);
-    const response = await Promise.race([
-      pending,
-      Bun.sleep(300).then(() => null),
-    ]);
-    expect(response?.status).toBe(404);
-    expect(app.stats().admitted).toBe(1);
-    for (let n = 0; n < 20 && app.stats().active; n++) await Bun.sleep(5);
-    expect(app.stats().active).toBe(0);
-  } finally {
-    await app.close();
-    upstream.stop(true);
-  }
-});
+  ])(
+    `${action} during active $name settles the HTTP request and retains spent budget`,
+    async (tool) => {
+      let started!: () => void;
+      const began = new Promise<void>((r) => (started = r));
+      const upstream = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch() {
+          started();
+          await Bun.sleep(100);
+          return Response.json({ hits: { hits: [] } });
+        },
+      });
+      let now = 0;
+      const app = createApp(
+        options({
+          MANTICORE_URL: upstream.url.origin,
+          MCP_SESSION_TTL_MS: "60000",
+        }),
+        () => now,
+      );
+      try {
+        const id = await initialize(app);
+        const pending = request(
+          app,
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: tool,
+          },
+          id,
+        );
+        await began;
+        if (action === "DELETE")
+          expect((await request(app, {}, id, "DELETE")).status).toBe(200);
+        else if (action === "expiry") {
+          now = 60000;
+          expect((await request(app, {}, id)).status).toBe(404);
+        } else await app.close();
+        const response = await Promise.race([
+          pending,
+          Bun.sleep(300).then(() => null),
+        ]);
+        expect(response?.status).toBe(action === "shutdown" ? 503 : 404);
+        expect(app.stats().admitted).toBe(1);
+        for (let n = 0; n < 20 && app.stats().active; n++) await Bun.sleep(5);
+        expect(app.stats().active).toBe(0);
+      } finally {
+        await app.close();
+        upstream.stop(true);
+      }
+    },
+  );
 test("DELETE and new native identity do not reset global query ceiling", async () => {
   let calls = 0;
   const upstream = Bun.serve({
