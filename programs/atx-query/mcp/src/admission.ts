@@ -39,18 +39,28 @@ export class Admission {
       else this.sessions.delete(key);
     }
   }
-  private checkRates(own: number[], now: number) {
+  private checkCost(cost: number) {
+    if (cost !== 1 && cost !== 2) this.reject("invalid_cost");
+    if (cost > Math.min(this.options.sessionLimit, this.options.globalLimit))
+      this.reject("query_cost_exceeds_limit");
+  }
+  private checkRates(own: number[], now: number, cost: number) {
     const waits: { code: string; ms: number }[] = [];
-    if (own.length >= this.options.sessionLimit)
+    if (own.length + cost > this.options.sessionLimit)
       waits.push({
         code: "session_rate",
-        ms: own[own.length - this.options.sessionLimit]! + WINDOW - now,
+        ms:
+          own[own.length + cost - this.options.sessionLimit - 1]! +
+          WINDOW -
+          now,
       });
-    if (this.global.length >= this.options.globalLimit)
+    if (this.global.length + cost > this.options.globalLimit)
       waits.push({
         code: "global_rate",
         ms:
-          this.global[this.global.length - this.options.globalLimit]! +
+          this.global[
+            this.global.length + cost - this.options.globalLimit - 1
+          ]! +
           WINDOW -
           now,
       });
@@ -59,7 +69,8 @@ export class Admission {
       this.reject(w.code, w.ms);
     }
   }
-  enter(id: string): () => void {
+  enter(id: string, cost = 1): () => void {
+    this.checkCost(cost);
     const now = this.clock();
     this.prune(now);
     if (now < this.started + this.options.startupHoldMs)
@@ -68,7 +79,7 @@ export class Admission {
         this.started + this.options.startupHoldMs - now,
       );
     const own = this.sessions.get(id) ?? [];
-    this.checkRates(own, now);
+    this.checkRates(own, now, cost);
     if (this.active) this.reject("busy");
     if (
       !this.sessions.has(id) &&
@@ -76,11 +87,12 @@ export class Admission {
     )
       this.reject("state_capacity", WINDOW);
     // No await between checking both counters, acquiring the slot and recording.
-    own.push(now);
+    const timestamps = Array<number>(cost).fill(now);
+    own.push(...timestamps);
     this.sessions.set(id, own);
-    this.global.push(now);
+    this.global.push(...timestamps);
     this.active = 1;
-    this.admitted++;
+    this.admitted += cost;
     let released = false;
     return () => {
       if (!released) {

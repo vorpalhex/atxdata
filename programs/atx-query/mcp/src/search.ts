@@ -1,5 +1,12 @@
 import { z } from "zod";
 import { SearchError } from "./admission";
+import {
+  diversify,
+  fuse,
+  pageCandidates,
+  rankCandidates,
+  type Candidate,
+} from "./ranking";
 const date = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -18,7 +25,9 @@ export const inputSchema = z
       .min(1)
       .max(1024)
       .refine((s) => Buffer.byteLength(s) <= 4096),
-    mode: z.enum(["keyword", "semantic"]).default("keyword"),
+    mode: z.enum(["keyword", "semantic", "hybrid"]).default("keyword"),
+    grouping: z.enum(["document", "chunk"]).default("document"),
+    offset: z.number().int().min(0).max(199).default(0),
     corpus: z
       .string()
       .regex(/^[a-z][a-z0-9_]{0,31}$/)
@@ -40,10 +49,10 @@ export const sourceFields = [
   "page",
   "chunk_index",
 ];
-function queryFilters(q: SearchInput) {
+function queryFilters(q: SearchInput, operator: "and" | "or") {
   const must: unknown[] = [];
   if (q.mode === "keyword")
-    must.push({ match: { "title,body": { query: q.query, operator: "and" } } });
+    must.push({ match: { "title,body": { query: q.query, operator } } });
   if (q.kind) must.push({ equals: { kind: q.kind } });
   if (q.date_from || q.date_to)
     must.push({
@@ -62,21 +71,27 @@ export function buildQuery(
   q: SearchInput,
   aliases: Record<string, string>,
   kinds: string[],
+  operator: "and" | "or" = "and",
 ) {
   const corpus = q.corpus ?? Object.keys(aliases)[0]!;
   if (!Object.hasOwn(aliases, corpus) || (q.kind && !kinds.includes(q.kind)))
     throw new SearchError("invalid_input");
-  const must = queryFilters(q);
+  const must = queryFilters(q, operator);
   return {
     table: aliases[corpus],
-    limit: q.limit,
+    limit: 100,
     offset: 0,
     _source: sourceFields,
     ...(must.length ? { query: { bool: { must } } } : {}),
     ...(q.mode === "semantic"
-      ? { knn: { field: "embedding", query: q.query, k: q.limit } }
+      ? { knn: { field: "embedding", query: q.query, k: 100 } }
       : {}),
-    options: { max_query_time: 4000, max_matches: 1000, embeddings_threads: 1 },
+    options: {
+      max_query_time: 4000,
+      max_matches: 1000,
+      embeddings_threads: 1,
+      ...(operator === "or" ? { ranker: "bm25" } : {}),
+    },
   };
 }
 const resultSchema = z.object({
@@ -92,7 +107,18 @@ const resultSchema = z.object({
   score: z.number().finite(),
 });
 export const outputSchema = z.object({
-  score_kind: z.enum(["lexical_weight", "cosine_distance"]),
+  score_kind: z.enum([
+    "lexical_weight",
+    "cosine_distance",
+    "reciprocal_rank_fusion",
+  ]),
+  grouping: z.enum(["document", "chunk"]),
+  next_offset: z.number().int().min(1).max(199).nullable(),
+  candidate_window: z.union([z.literal(100), z.literal(200)]),
+  per_leg_cap: z.literal(100),
+  candidate_limit_reached: z.boolean(),
+  lexical_terms_empty: z.boolean(),
+  warnings: z.array(z.string().max(512)).max(4),
   results: z.array(resultSchema).max(25),
 });
 export const sourceSchema = z.object({
@@ -112,10 +138,17 @@ const hitSchema = z.object({
   _knn_dist: z.number().finite().optional(),
   _source: sourceSchema,
 });
-const responseSchema = z.object({
-  error: z.unknown().optional(),
-  timed_out: z.boolean().optional(),
-  hits: z.object({ hits: z.array(hitSchema).max(25) }),
+// Only a healthy envelope is accepted. Nonempty or malformed diagnostics
+// (including Manticore's warning:{reason:...}) never reach public results.
+export const backendEnvelope = z.strictObject({
+  took: z.number().finite().nonnegative().optional(),
+  error: z.literal("").optional(),
+  warning: z.literal("").optional(),
+  warnings: z.tuple([]).optional(),
+  timed_out: z.literal(false).optional(),
+});
+const responseSchema = backendEnvelope.extend({
+  hits: z.object({ hits: z.array(hitSchema).max(100) }),
 });
 function publicUrl(raw: string): string | null {
   try {
@@ -141,28 +174,53 @@ export function citation(s: z.infer<typeof sourceSchema>) {
     meeting_dates: s.meeting_dates.slice(0, 64),
   };
 }
-export function project(
-  raw: unknown,
-  mode: SearchInput["mode"],
-  limit: number,
-) {
+export function parseCandidates(raw: unknown, mode: "keyword" | "semantic") {
   const parsed = responseSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.error || parsed.data.timed_out)
-    throw new SearchError("upstream_failure");
-  const results = parsed.data.hits.hits.slice(0, limit).map((h) => {
-    const s = h._source;
+  if (!parsed.success) throw new SearchError("upstream_failure");
+  const seen = new Set<string>();
+  const candidates = parsed.data.hits.hits.map((h) => {
     const score = mode === "keyword" ? h._score : h._knn_dist;
     if (score === undefined) throw new SearchError("semantic_unavailable");
-    return {
-      chunk_id: String(h._id),
-      ...citation(s),
-      snippet: s.body.slice(0, 1200),
-      score,
-    };
+    const chunk_id = String(h._id);
+    if (seen.has(chunk_id)) throw new SearchError("upstream_failure");
+    seen.add(chunk_id);
+    return { chunk_id, source: h._source, score };
   });
+  return rankCandidates(candidates, mode);
+}
+const scoreKinds = {
+  keyword: "lexical_weight",
+  semantic: "cosine_distance",
+  hybrid: "reciprocal_rank_fusion",
+} as const;
+export function projectSearch(
+  legs: Candidate[][],
+  q: SearchInput,
+  lexical_terms_empty: boolean,
+) {
+  const window = q.mode === "hybrid" ? 200 : 100;
+  const ranked = q.mode === "hybrid" ? fuse(legs) : legs[0]!;
+  const pool = diversify(ranked, q.grouping);
+  const page = pageCandidates(pool, q.offset, q.limit, window);
   return outputSchema.parse({
-    score_kind: mode === "keyword" ? "lexical_weight" : "cosine_distance",
-    results,
+    score_kind: scoreKinds[q.mode],
+    grouping: q.grouping,
+    candidate_window: window,
+    per_leg_cap: 100,
+    candidate_limit_reached: legs.some((leg) => leg.length === 100),
+    lexical_terms_empty,
+    warnings: [
+      "Recomputed bounded candidate window, not exhaustive; null next_offset only ends this window. Index changes/approximate semantic candidates can change pages.",
+      "Scores are not confidence or numeric comparisons. Selected corpus completeness is unverified; meeting dates are not approval dates.",
+      "Document grouping suppresses repeated documents and exact full-body whitespace/case duplicates within this window, not global or fuzzy duplicates. Use chunk grouping/context for other evidence.",
+    ],
+    next_offset: page.next_offset,
+    results: page.results.map((h) => ({
+      chunk_id: h.chunk_id,
+      ...citation(h.source),
+      snippet: h.source.body.slice(0, 1200),
+      score: h.score,
+    })),
   });
 }
 function preserveId(

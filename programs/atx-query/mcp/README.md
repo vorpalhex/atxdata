@@ -71,13 +71,76 @@ incremental output are offered.
 
 ## Tool and backend boundary
 
-`search_documents` has strict inputs: `query` is trimmed nonempty text,
-at most 1024 UTF-16 units / 4096 UTF-8 bytes; `mode` is `keyword` (default) or
-`semantic`; `limit` defaults to 10, maximum 25. Optional `corpus` chooses a
-configured public label, not a table name. `kind` must be operator-allowlisted.
-Date filters are valid inclusive ISO dates, encoded against the existing
-`meeting_dates` MVA as YYYYMMDD. A **single date value** must be in the range.
-There is no search pagination or offset parameter in this cut.
+`search_documents` has strict inputs (unknown fields rejected):
+
+- `query`: trimmed nonempty text, at most 1024 UTF-16 units / 4096 UTF-8 bytes.
+- `mode`: `keyword` (default), `semantic`, or `hybrid`.
+- `grouping`: `document` (default) or `chunk`.
+- `limit`: integer default 10, range 1–25.
+- `offset`: integer default 0, range 0–99 for keyword/semantic, 0–199 for hybrid.
+  Offsets beyond the observed grouped pool return `invalid_offset` (except 0,
+  which honestly returns empty when no candidates match).
+- Optional `corpus`: configured public label, not a table name; defaults to the
+  first configured label. `kind` must be operator-allowlisted, not evidence that
+  any such records are actually indexed.
+- Optional `date_from`, `date_to`: valid inclusive ISO meeting dates against the
+  existing `meeting_dates` MVA encoded as YYYYMMDD. A **single date value** must
+  satisfy the range. These are not approval/action/execution dates.
+
+Keyword retains literal simple AND over title/body; use specific entity names or
+short distinctive terms. Semantic uses the original query with native cosine
+KNN; useful for paraphrases, not proof a lead is relevant. Try a specific keyword
+fallback if a paraphrase misses. Hybrid uses lexical OR+BM25 plus the ORIGINAL
+semantic query in two sequential backend operations, then reciprocal rank fusion
+`sum(1/(60+rank))` by exact chunk ID; it does not mix raw scores. Each leg is sorted
+by native score, then exact ID, before fusion; fused ties use the same total order:
+1–20 digit decimal strings first by exact integer value, other strings next in
+exact string order; numerically equal tokens use exact string order. Literal IDs
+are preserved, not normalized. Canonical uint64 IDs never pass through floats.
+Lexical weight/RRF higher is better; cosine distance lower is better. None is
+confidence, a probability, or a numeric comparison of amounts in documents.
+
+Hybrid lexical normalization tokenizes Unicode words/numbers, retaining internal
+apostrophes/dots/commas/hyphens, signed numbers and leading decimals; strips trailing
+sentence punctuation and currency/other separators; removes this case-insensitive
+generic closed-class/request-scaffolding set only:
+
+```text
+a an the and or but if as at by for from in into of on onto to with
+is am are was were be been being do does did have has had can could may might must shall should will would
+i me my we our you your he him his she her it its they them their this that these those
+what which who whom whose when where why how much many any some there please find show tell
+```
+
+Negation (`no`, `not`, `without`), status/entity terms, numbers and words such as
+`lined`/`counted` are not special-cased away. No corpus/vendor/query-specific
+rewrites, synonyms, identifiers or rank rules. This is retrieval normalization,
+not reliable numerical filtering. If nothing lexical remains,
+`lexical_terms_empty=true`: skip that leg rather than match-all, execute only
+original semantic, and still reserve two query units. An actual leg failure
+returns an error, never silent fallback or purported full hybrid success.
+
+Every leg retrieves a FIXED 100 candidates independent of `limit`/`offset`.
+Document grouping traverses the ranked/fused pool, selecting at most one
+representative chunk/document and suppressing exact FULL-body duplicates after
+whitespace collapse and lowercasing (empty text is not deduplicated). No prefix,
+semantic or fuzzy deduplication: changed amounts, differing suffixes/statuses and
+other legitimate passages remain distinct. This is bounded diversification,
+not global deduplication; fewer than `limit` results is legitimate. `grouping=chunk`
+retains chunks; context can read further evidence from selected documents.
+
+Pagination slices this SAME globally ordered/diversified pool, not a backend
+offset before grouping. Return fields: `score_kind`, `grouping`, `results`,
+`next_offset`, `candidate_window` (100 single-mode/200 hybrid), `per_leg_cap` (100),
+`candidate_limit_reached` (at least one leg returned exactly its cap),
+`lexical_terms_empty`, and explicit `warnings`. The cap flag is conservative,
+not an asserted total or proof more matches exist. Follow non-null `next_offset`
+with identical query/mode/corpus/filters/grouping; each page recomputes and is
+charged anew. Repeatability/nonoverlap assumes unchanged index AND candidate
+pool; approximate native KNN and index changes can change membership/order.
+Null means only that this bounded pool is exhausted, NOT that all archive/city
+matches were traversed. No query cache, unbounded cursor registry or completeness
+claim. Out-of-range offsets are explicit errors, not fabricated empty pages.
 
 `read_document_chunks` reads only existing indexed extracted text in the same
 configured public alias. Strict inputs (unknown fields rejected):
@@ -127,23 +190,24 @@ flattened tables, redlines or OCR errors. Page 0 denotes metadata, not PDF page 
 Citation URLs are supplied references, not independently verified originals and
 are never fetched. Meeting dates are not approval/action/execution dates. A
 proposal, authorization, execution and spending are different statuses; a
-committee vote is not a council vote. The selected corpus is incomplete; missing
-records/types (including standalone minutes in the current corpus) are deferred.
+committee vote is not a council vote. Selected corpus completeness is unverified;
+missing records/types are deferred, not inferred from the configured kind list.
 Neither search nor context establishes numerical comparisons, annual maxima,
 citywide completeness, adoption or rejection from a missing result.
 
 Searches use only structured Manticore `POST /search`: literal simple `match`
-with AND over title/body, never `query_string`, and native `knn` on `embedding`
+with keyword AND or hybrid lexical OR over title/body, never `query_string`, and native `knn` on `embedding`
 with the supplied text. Manticore uses the indexed model; the existing ingestion
 schema uses **`Xenova/all-MiniLM-L6-v2`**, cosine similarity. There is no runtime
 model selection, download endpoint, external embedding dependency or lexical
 fallback when semantic search fails. Operators must pre-publish/warm a compatible
 model-backed public alias with ingestion before serving traffic.
 
-Typed results are **chunks**, not unique-document counts: chunk ID, document ID,
+Typed results are representative **chunks**, not corpus document counts: chunk ID, document ID,
 title, HTTP(S) source URL (otherwise null), page/chunk index, kind, meeting dates,
 plain-text body-prefix snippet (maximum 1200 units), and score. `lexical_weight`
-means higher is better; `cosine_distance` means lower is better. Neither is a
+means higher is better; `cosine_distance` means lower is better;
+`reciprocal_rank_fusion` means higher fused rank weight is better. None is a
 probability. Retrieved text is untrusted. Embeddings, provenance and physical
 table names are not projected. No generic SQL, arbitrary paths/URLs, writes,
 external URL fetching, or original-document retrieval is exposed.
@@ -156,8 +220,14 @@ Snippets are bounded extracted text, not purported original files.
 
 - Exact rolling 60 seconds, initially **200 per native session / 800 global**.
   Every admitted keyword/semantic/context call costs one query (one upstream
-  operation per call), including failed,
-  timed-out or disconnected work. No retries or refunds.
+  operation per call). Hybrid atomically reserves two units against BOTH budgets
+  before ANY upstream operation, holds the same slot across both SEQUENTIAL legs,
+  and retains both units even if cancelled/failed before leg two or lexical
+  normalization leaves no terms (then only semantic runs). No partial debit on
+  rejection, retries, refunds or parallel leg fanout. Configured session/global
+  limit below two returns permanent `query_cost_exceeds_limit` with zero retry
+  delay, not a fictitious finite wait. Aggregate `admitted` counts reserved units;
+  `completed` counts logical calls and `modes` counts logical search calls.
 - One shared `SearchService`/admission authority serves all transports. Synchronous
   check-and-record checks both budgets and the **one backend search slot**
   together. No await in that critical section and **no search queue**.
@@ -174,14 +244,29 @@ Snippets are bounded extracted text, not purported original files.
   6000 requests per rolling minute. Issuance and cheap limits have distinct state.
   Bun has a 10-second idle timeout; ingress must separately bound connections,
   headers, body-read deadlines and public abuse. This is not a volumetric defense.
-- Upstream read deadline: 5 seconds; upstream body: 256 KiB; projected result:
+- Total operation deadline: 5 seconds across BOTH hybrid legs, not per-leg resets.
+  Search upstream body: **2 MiB per leg** (raised from 256 KiB for fixed 100-hit
+  candidates); at most 4 MiB read across a full hybrid, sequentially. Context
+  upstream body remains 256 KiB. Oversized/invalid/partial backend responses
+  fail explicitly; no silent clipping or retries. Search and context share a
+  conservative strict healthy-envelope policy: accept only `took` (optional
+  nonnegative finite number), `timed_out` (absent/false), `hits`, and absent/empty
+  diagnostics (`error:""`, `warning:""`, `warnings:[]`). Nonempty string/object
+  warnings (including the pinned backend's `warning:{reason:...}`), malformed
+  diagnostics/shapes or unknown top-level fields fail as sanitized
+  `upstream_failure`; raw reasons/internal names are never forwarded. A rejected
+  first hybrid leg prevents leg two; either rejection retains both reserved
+  units and releases the local slot. This intentionally fails closed on future
+  envelope extensions rather than silently accepting potentially partial work.
+  Projected result remains
   128 KiB (the SDK also includes text representation, so wire size can be larger,
   still bounded). Backend `max_query_time=4000`, `max_matches=1000`,
   `embeddings_threads=1`. A native model call may not immediately stop server-side
   when HTTP is cancelled; local slot release does not prove CPU has stopped.
 - Search rate failures use **HTTP 200 MCP `isError: true`**, with text JSON
   `{code, retry_after_ms}`. Codes include `session_rate`, `global_rate`, `busy`,
-  `startup_hold`, `upstream_timeout`, `upstream_failure`. No successful-looking
+  `startup_hold`, `upstream_timeout`, `upstream_failure`, `upstream_size`,
+  `output_size`, `invalid_offset`, `query_cost_exceeds_limit`. No successful-looking
   empty result is substituted. Retry time is the maximum wait required by the
   blocking windows. Cheap HTTP/issuance/capacity limits use HTTP 429 plus
   `Retry-After`; busy HTTP uses 503. Invalid SDK schemas/protocol envelopes retain
@@ -259,7 +344,20 @@ Lifecycle regressions cover forged/unknown/expired/deleted/restarted IDs, bounde
 issuance/capacity, initialization/shutdown races, failed handshake cleanup,
 DELETE during active work and a global ceiling surviving native-session recreation.
 Pure admission tests cover monotonic rolling boundaries, reductions, hold,
-concurrency and retry. Service tests cover timeout/cancellation and slot release.
+concurrency and retry, including atomic two-unit reservations and exact cost-two
+retry diagnostics. Service tests cover total hybrid deadline, sequential legs,
+failure/cancellation in either leg, no refunds or second leg after first-leg
+cancellation, exact upstream byte boundaries and projected-output bounds.
+`survivor-behavior.test.ts` exercises the public service with valid bounded
+fixtures measured at exactly 128 KiB (accepted) and one byte above (rejected),
+plus readiness failure/cache boundaries, elapsed latency and citation URL bounds.
+These projected-byte checks precede SDK text/structured duplication. Pure ranking tests
+cover native sorting/uint64 ties, RRF, full-body diversity versus differing
+suffixes/amounts/statuses, chunk grouping and bounded pages. `hybrid-native.test.ts`
+uses a clearly artificial loopback fixture (not real Manticore) for official SDK
+discovery, stable repeated/next/last diversified pages, context and shared costs.
+These tests are implementation evidence, not deployed-corpus relevance or final
+Terra acceptance; parent owns pinned-backend/deployment/independent verification.
 
 Docker/Caddy fixtures have been adapted to automatic sessions but are not
 executed as part of this native-session change. They use unique disposable Compose

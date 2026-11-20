@@ -1,5 +1,10 @@
 import { test, expect } from "bun:test";
-import { boundedJson, inputSchema, buildQuery, project } from "../src/search";
+import {
+  boundedJson,
+  inputSchema,
+  buildQuery,
+  parseCandidates,
+} from "../src/search";
 test("bounded upstream reader accepts exact byte budget and cancels on overflow", async () => {
   const bytes = new TextEncoder().encode('{"ok":true}');
   expect(await boundedJson(new Response(bytes), bytes.length)).toEqual({
@@ -57,6 +62,6 @@ test("query date endpoints remain optional and unfiltered semantic search omits 
     }),
   ).toThrow();
   expect(() =>
-    project({ hits: { hits: [] }, timed_out: true }, "keyword", 10),
+    parseCandidates({ hits: { hits: [] }, timed_out: true }, "keyword"),
   ).toThrow("upstream_failure");
 });

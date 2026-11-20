@@ -57,7 +57,11 @@ test("deadline/disconnect retain counted admissions, release slot, no retry; rea
     controller.abort();
     await expect(pending).rejects.toThrow("cancelled");
     expect(service.stats().admitted).toBe(2);
-    expect(service.stats().modes).toEqual({ keyword: 2, semantic: 0 });
+    expect(service.stats().modes).toEqual({
+      keyword: 2,
+      semantic: 0,
+      hybrid: 0,
+    });
     expect(service.stats().active).toBe(0);
     expect(calls).toBe(2);
     await expect(

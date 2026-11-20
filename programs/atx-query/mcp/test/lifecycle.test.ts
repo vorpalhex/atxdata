@@ -108,6 +108,7 @@ test("malformed handshake frees capacity and shutdown cannot resurrect pending i
 for (const action of ["DELETE", "expiry", "shutdown"])
   test.each([
     { name: "search_documents", arguments: { query: "water" } },
+    { name: "search_documents", arguments: { query: "water", mode: "hybrid" } },
     {
       name: "read_document_chunks",
       arguments: { document_id: `metadata:${"a".repeat(64)}` },
@@ -158,7 +159,9 @@ for (const action of ["DELETE", "expiry", "shutdown"])
           Bun.sleep(300).then(() => null),
         ]);
         expect(response?.status).toBe(action === "shutdown" ? 503 : 404);
-        expect(app.stats().admitted).toBe(1);
+        expect(app.stats().admitted).toBe(
+          tool.arguments.mode === "hybrid" ? 2 : 1,
+        );
         for (let n = 0; n < 20 && app.stats().active; n++) await Bun.sleep(5);
         expect(app.stats().active).toBe(0);
       } finally {
@@ -167,38 +170,47 @@ for (const action of ["DELETE", "expiry", "shutdown"])
       }
     },
   );
-test("DELETE and new native identity do not reset global query ceiling", async () => {
-  let calls = 0;
-  const upstream = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch() {
-      calls++;
-      return Response.json({ hits: { hits: [] } });
-    },
-  });
-  const app = createApp(
-    options({ MANTICORE_URL: upstream.url.origin, MCP_GLOBAL_RATE_LIMIT: "1" }),
-  );
-  const search = {
-    jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: { name: "search_documents", arguments: { query: "water" } },
-  };
-  try {
-    const id = await initialize(app);
-    expect(
-      (await (await request(app, search, id)).json()).result.isError,
-    ).not.toBe(true);
-    await request(app, {}, id, "DELETE");
-    const next = await initialize(app);
-    expect(
-      JSON.stringify(await (await request(app, search, next)).json()),
-    ).toContain("global_rate");
-    expect(calls).toBe(1);
-  } finally {
-    await app.close();
-    upstream.stop(true);
-  }
-});
+test.each([
+  { mode: "keyword", cost: "1" },
+  { mode: "hybrid", cost: "2" },
+])(
+  "DELETE and new native identity do not reset global query ceiling for $mode",
+  async ({ mode, cost }) => {
+    let calls = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        calls++;
+        return Response.json({ hits: { hits: [] } });
+      },
+    });
+    const app = createApp(
+      options({
+        MANTICORE_URL: upstream.url.origin,
+        MCP_GLOBAL_RATE_LIMIT: cost,
+      }),
+    );
+    const search = {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "search_documents", arguments: { query: "water", mode } },
+    };
+    try {
+      const id = await initialize(app);
+      expect(
+        (await (await request(app, search, id)).json()).result.isError,
+      ).not.toBe(true);
+      await request(app, {}, id, "DELETE");
+      const next = await initialize(app);
+      expect(
+        JSON.stringify(await (await request(app, search, next)).json()),
+      ).toContain("global_rate");
+      expect(calls).toBe(Number(cost));
+    } finally {
+      await app.close();
+      upstream.stop(true);
+    }
+  },
+);

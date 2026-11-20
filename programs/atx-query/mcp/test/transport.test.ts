@@ -78,6 +78,7 @@ test("official native sessions, automatic headers, 200/800 before backend", asyn
 }, 30_000);
 test.each([
   { name: "search_documents", arguments: { query: "water" } },
+  { name: "search_documents", arguments: { query: "water", mode: "hybrid" } },
   {
     name: "read_document_chunks",
     arguments: { document_id: `sha256:${"a".repeat(64)}` },
@@ -111,7 +112,9 @@ test.each([
       await expect(pending).rejects.toThrow();
       for (let n = 0; n < 50 && app.stats().active; n++) await Bun.sleep(5);
       expect(app.stats().active).toBe(0);
-      expect(app.stats().admitted).toBe(1);
+      expect(app.stats().admitted).toBe(
+        tool.arguments.mode === "hybrid" ? 2 : 1,
+      );
       expect(app.stats().upstreamFailures).toBe(1);
     } finally {
       await client?.close();

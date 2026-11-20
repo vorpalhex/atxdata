@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { SearchError } from "./admission";
-import { citation, idSchema, sourceFields, sourceSchema } from "./search";
+import {
+  backendEnvelope,
+  citation,
+  idSchema,
+  sourceFields,
+  sourceSchema,
+} from "./search";
 const chunkIndex = z.number().int().min(0).max(4_294_967_295);
 export const documentInput = z.strictObject({
   document_id: z.string().regex(/^(?:sha256|metadata):[a-f0-9]{64}$/),
@@ -31,9 +37,7 @@ export const documentOutput = z.object({
     .max(10),
   next_chunk: chunkIndex.nullable(),
 });
-const responseSchema = z.object({
-  error: z.unknown().optional(),
-  timed_out: z.boolean().optional(),
+const responseSchema = backendEnvelope.extend({
   hits: z.object({
     hits: z
       .array(
@@ -82,8 +86,7 @@ function validateContext(hits: DocumentHit[], q: DocumentInput) {
 }
 export function projectDocument(raw: unknown, q: DocumentInput) {
   const parsed = responseSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.error || parsed.data.timed_out)
-    throw new SearchError("upstream_failure");
+  if (!parsed.success) throw new SearchError("upstream_failure");
   const hits = parsed.data.hits.hits;
   validateContext(hits, q);
   return documentOutput.parse({

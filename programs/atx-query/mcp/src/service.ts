@@ -1,5 +1,12 @@
 import { Admission, SearchError } from "./admission";
-import { boundedJson, buildQuery, inputSchema, project } from "./search";
+import {
+  boundedJson,
+  inputSchema,
+  parseCandidates,
+  projectSearch,
+} from "./search";
+import { buildSearchPlan } from "./search-plan";
+import type { Candidate } from "./ranking";
 import type { Config } from "./config";
 import { SchemaCheck } from "./schema";
 import { documentInput, buildDocumentQuery, projectDocument } from "./document";
@@ -14,7 +21,7 @@ export class SearchService {
   private validationFailures = 0;
   private completed = 0;
   private latencyMs = 0;
-  private modes = { keyword: 0, semantic: 0 };
+  private modes = { keyword: 0, semantic: 0, hybrid: 0 };
   constructor(
     private c: Config,
     private clock = () => performance.now(),
@@ -31,42 +38,72 @@ export class SearchService {
   }
   async search(raw: unknown, id: string, signal: AbortSignal) {
     const q = this.validate(inputSchema, raw);
-    const body = buildQuery(q, this.c.aliases, this.c.kinds);
+    const plan = buildSearchPlan(q, this.c.aliases, this.c.kinds);
     return this.execute(
-      body,
       id,
       signal,
-      (raw) => project(raw, q.mode, q.limit),
+      plan.cost,
+      async (read) => {
+        const legs: Candidate[][] = [];
+        for (const leg of plan.legs)
+          legs.push(
+            leg.body
+              ? parseCandidates(await read(leg.body, 2_097_152), leg.mode)
+              : [],
+          );
+        return projectSearch(legs, q, plan.lexical_terms_empty);
+      },
       () => this.modes[q.mode]++,
     );
   }
   async readDocument(raw: unknown, id: string, signal: AbortSignal) {
     const q = this.validate(documentInput, raw);
     const body = buildDocumentQuery(q, this.c.aliases);
-    return this.execute(body, id, signal, (raw) => projectDocument(raw, q));
+    return this.execute(id, signal, 1, async (read) =>
+      projectDocument(await read(body), q),
+    );
+  }
+  private async readBackend(
+    body: unknown,
+    signal: AbortSignal,
+    maxBytes = 262_144,
+  ) {
+    signal.throwIfAborted();
+    const response = await fetch(this.c.backendUrl + "/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal,
+    });
+    const result = await boundedJson(response, maxBytes);
+    signal.throwIfAborted();
+    return result;
   }
   private async execute<T>(
-    body: unknown,
     id: string,
     signal: AbortSignal,
-    projectResult: (raw: unknown) => T,
+    cost: number,
+    work: (
+      read: (body: unknown, maxBytes?: number) => Promise<unknown>,
+    ) => Promise<T>,
     admitted = () => {},
   ) {
     if (signal.aborted || this.shutdown.signal.aborted)
       throw new SearchError("cancelled");
-    const release = this.admission.enter(id),
+    const release = this.admission.enter(id, cost),
       start = this.clock();
     admitted();
     const deadline = AbortSignal.timeout(this.c.timeoutMs);
     try {
-      const response = await fetch(this.c.backendUrl + "/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        redirect: "error",
-        signal: AbortSignal.any([signal, deadline, this.shutdown.signal]),
-      });
-      const result = projectResult(await boundedJson(response));
+      const combined = AbortSignal.any([
+        signal,
+        deadline,
+        this.shutdown.signal,
+      ]);
+      const result = await work((body, maxBytes) =>
+        this.readBackend(body, combined, maxBytes),
+      );
       if (Buffer.byteLength(JSON.stringify(result)) > 131_072)
         throw new SearchError("output_size");
       return result;

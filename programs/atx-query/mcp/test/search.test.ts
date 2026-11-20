@@ -1,5 +1,11 @@
 import { test, expect } from "bun:test";
-import { inputSchema, buildQuery, project, boundedJson } from "../src/search";
+import {
+  inputSchema,
+  buildQuery,
+  parseCandidates,
+  projectSearch,
+  boundedJson,
+} from "../src/search";
 const aliases = { council: "atx_documents" };
 test("Manticore 64-bit chunk IDs survive JSON parsing exactly; oversized upstream is stopped", async () => {
   const parsed = await boundedJson(new Response('{"_id":1152921504606846975}'));
@@ -23,7 +29,7 @@ test("structured literal keyword and native text KNN use only configured identif
   expect(JSON.stringify(b)).toContain("meeting_dates");
   expect(JSON.stringify(b)).toContain("20250101");
   const k = buildQuery({ ...q, mode: "semantic" }, aliases, ["agenda"]);
-  expect(k.knn).toEqual({ field: "embedding", query: q.query, k: 10 });
+  expect(k.knn).toEqual({ field: "embedding", query: q.query, k: 100 });
   expect(() =>
     buildQuery({ ...q, corpus: "private" }, aliases, ["agenda"]),
   ).toThrow("invalid_input");
@@ -62,13 +68,17 @@ test("projection bounds snippets and strips internal fields; semantic distance i
       ],
     },
   };
-  const r = project(raw, "semantic", 10);
+  const r = projectSearch(
+    [parseCandidates(raw, "semantic")],
+    inputSchema.parse({ query: "artificial", mode: "semantic" }),
+    false,
+  );
   expect(r.results[0]!.snippet.length).toBe(1200);
   expect(r.results[0]!.source_url).toBeNull();
   expect(JSON.stringify(r)).not.toContain("private");
   expect(r.score_kind).toBe("cosine_distance");
   expect(r.results[0]!.score).toBe(0.1);
-  expect(() => project({ error: "/private secret" }, "keyword", 10)).toThrow(
-    "upstream_failure",
-  );
+  expect(() =>
+    parseCandidates({ error: "/private secret" }, "keyword"),
+  ).toThrow("upstream_failure");
 });

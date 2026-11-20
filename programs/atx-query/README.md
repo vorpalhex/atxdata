@@ -2,9 +2,12 @@
 
 Reusable search infrastructure for civic documents. Python handles explicit archive
 ingestion; the [Bun/TypeScript MCP frontend](mcp/README.md) provides anonymous,
-read-only search of operator-selected public corpora. Caddy is the HTTPS reverse
-proxy. Original-document retrieval is a candidate follow-up, not part of the initial
-search-only interface; any future returned document must be the unaltered original.
+read-only search and indexed extracted-text context for operator-selected public
+corpora. Search supports explicit keyword/semantic modes and bounded, document-diverse
+hybrid pages; context does not fetch source files. Both tools share admission,
+with hybrid reserving two backend-query units and other reads one. Caddy is the
+HTTPS reverse proxy. Original-document retrieval remains a candidate follow-up;
+any future returned original must be unaltered bytes, not reconstructed chunks.
 
 The default Compose invocation starts **only Manticore**, initially with an empty
 persistent data volume. It does not automatically create tables, download models or

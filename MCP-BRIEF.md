@@ -5,10 +5,10 @@ Implementation design. AI-assisted; intent: expose bounded, read-only civic-docu
 ## Decisions
 
 - Anonymous access: no accounts, OAuth flow, API keys or authorization broker in this iteration. Only explicitly public corpora may be exposed.
-- Per anonymous application session: **200 search queries in any rolling 60 seconds**. The goal of the anonymous session rate limit is to prevent accidental over-use by a normally well meaning client, not as a defense mechanism.
-- Across all sessions and clients: **800 search queries in any rolling 60 seconds**. This is the global stability chokepoint to prevent the machine being locked up.
+- Per anonymous application session: **200 admitted backend-query units in any rolling 60 seconds**. The goal of the anonymous session rate limit is to prevent accidental over-use by a normally well meaning client, not as a defense mechanism.
+- Across all sessions and clients: **800 admitted backend-query units in any rolling 60 seconds**. This is the global stability chokepoint to prevent the machine being locked up.
 - Both limits are configurable, independently enforced admission limits, not throughput targets or capacity guarantees. Lowering them must require configuration changes, not source edits.
-- One search invocation costs one query, whether keyword or semantic. Pagination costs another query. No batch-search interface in v1.
+- Keyword search, semantic search and indexed context reads each reserve one unit. Hybrid search reserves two units atomically for its sequential lexical and semantic legs; a new page is a new charged invocation. Failed/cancelled work retains its reservation. An empty normalized lexical leg is explicitly flagged and skipped, but the hybrid reservation remains two. No batch-search interface in v1.
 - No writes, ingestion tools, arbitrary SQL, table management, unrestricted document retrieval, external URL fetching.
 
 ## Existing foundation
@@ -61,13 +61,13 @@ Use exact rolling-window accounting, initially in one frontend process. An injec
 Within one critical section:
 
 1. Expire admissions at or before `now - 60 seconds`.
-2. Check session and global counters together.
-3. Admit only if both are below their configured ceilings and a query execution slot is available; record one admission in each counter atomically.
+2. Check session and global counters together against the complete operation cost (one or two units).
+3. Admit only if the whole reservation fits both configured ceilings and a query execution slot is available; record the complete reservation in both counters atomically before any upstream work.
 4. Otherwise reject without contacting Manticore. A rejection consumes neither query budget. Concurrency exhaustion is a separate overload condition, not a false rate-limit response.
 
-The admitted query counts even if the upstream times out, fails or the client disconnects. Do not refund expensive work or automatically retry it against Manticore. Input/schema errors rejected before admission do not count. Discovery, health and other non-search methods do not spend query budget, but still have bounded request sizes and separate cheap-request/connection admission controls.
+The admitted query counts even if the upstream times out, fails or the client disconnects. Do not refund expensive work or automatically retry it against Manticore. Input/schema errors rejected before admission do not count. Discovery, health and cheap protocol methods do not spend query units, but still have bounded request sizes and separate cheap-request/connection admission controls. Indexed document-context reads are not exempt: they share search admission and spend one unit.
 
-The 201st same-session query and the 801st aggregate query within the window must be rejected, including concurrent arrivals. Compute retry timing from the window(s) that actually block admission; both may apply. Expose a protocol-compatible, machine-readable rate-limit failure with retry information, without returning raw backend errors. Confirm the SDK's HTTP 429 versus MCP tool-error handling against the selected transport/client; document and test the chosen wire response. Do not produce a successful-looking empty search result.
+The 201st same-session unit and the 801st aggregate unit within the window must be rejected, including concurrent arrivals. A two-unit hybrid reservation cannot spend the final single remaining unit or partially debit either budget. A configured ceiling below two makes hybrid permanently unavailable; report that limitation rather than inventing a finite retry. Compute retry timing from the window(s) that actually block admission; both may apply. Expose a protocol-compatible, machine-readable rate-limit failure with retry information, without returning raw backend errors. Confirm the SDK's HTTP 429 versus MCP tool-error handling against the selected transport/client; document and test the chosen wire response. Do not produce a successful-looking empty search result.
 
 Maintain bounded session state. Expire inactive entries only when removing them cannot reset a live 60-second budget. When capacity is exhausted, refuse new admissions rather than evicting active counters and bypassing enforcement.
 
@@ -79,27 +79,30 @@ If multiple replicas are required, introduce an explicitly shared atomic store b
 
 In-memory history is lost on restart. For the initial single-worker implementation, hold query admission closed for 60 seconds after startup so restarting cannot immediately replenish a spent global window. Native sessions are process-local and become unknown after restart; clients reinitialize through MCP. No signing key is required, and the full-window admission hold protects the lost global history. These choices trade startup availability for an honest ceiling; a shared durable limiter is the alternative.
 
-## Initial tool contract
+## Current tool contract
 
-One tool, `search_documents`:
+`search_documents`:
 
 - `query`: nonempty bounded text; no raw SQL or unescaped query-language operators.
-- `mode`: `keyword` or `semantic`; no unspecified hybrid ranking in v1.
+- `mode`: `keyword` (default literal AND), `semantic`, or `hybrid`. Hybrid combines generic English-normalized lexical OR/BM25 and the original native semantic query using chunk-ID reciprocal rank fusion with constant 60; it does not mix raw lexical scores with distances or perform numeric comparison.
 - `limit`: default 10, maximum 25.
 - Optional bounded filters: configured public corpus, document kind and meeting-date range. Query construction must respect the existing `meeting_dates` representation; do not invent a separate timestamp field.
-- Initially use bounded offsets with a hard maximum, or no pagination until a tested contract exists. Do not promise snapshot-stable pagination while the published alias can switch.
+- Each leg fetches a fixed maximum of 100 candidates, independent of page size/offset. Grouping defaults to one representative chunk per document; explicit chunk grouping preserves granular results. Document grouping also suppresses exact full-body whitespace/case duplicates, not fuzzy changes to amounts or votes.
+- Offset pagination follows global ranking/fusion/diversification, with offsets below 100 for single-mode and below 200 for hybrid. Return `next_offset` and explicit candidate-window/cap metadata. Null continuation exhausts only that bounded window, not all corpus matches. Reject invalid/out-of-pool offsets. Approximate semantic candidates and alias updates can change pages; do not promise snapshot-stable traversal.
 
-Return typed, bounded results: stable chunk/document identifiers, title, source URL, page/chunk location, plain-text snippet and relevant date/kind metadata. Label lexical score versus semantic distance; neither is a probability. Results are chunks, not an implied count of unique documents. Do not return embeddings, internal physical table names, filesystem paths or unrestricted raw provenance.
+Return typed, bounded results: stable chunk/document identifiers, title, source URL, page/chunk location, plain-text snippet and relevant date/kind metadata. Label lexical weight, semantic distance or reciprocal-rank-fusion score; none is confidence or a probability. Results are representative chunks (document grouping) or individual chunks, not an exhaustive count of documents or contracts. Do not return embeddings, internal physical table names, filesystem paths or unrestricted raw provenance.
 
 Allowlisted aliases and filter identifiers come from server configuration. Use Manticore's supported structured HTTP search surface where it covers the contract; otherwise use narrowly scoped query builders with independently tested value escaping and identifier validation. SQL string escaping alone does not neutralize full-text query syntax. Native semantic search uses the published embedding model; no request-time model selection or download triggers.
 
-Original-document retrieval is a candidate follow-up, not required for the first search-only release. If enabled, resolve a document identifier only through an allowlisted manifest of public originals, verify the expected content hash, and return the original bytes without conversion, OCR substitution, watermarks or rewriting. Do not accept an arbitrary filesystem path or URL. Enforce separate byte, transfer-concurrency and request budgets; the search-query limit alone cannot bound download load. Caddy may serve controlled file routes only if they retain that verified identity and access boundary.
+`read_document_chunks` accepts a configured corpus and a strict `sha256:`/`metadata:` document identity, an inclusive `start_chunk` and limit (default five, maximum ten). It returns bounded indexed extracted text with citation metadata, `text_truncated` and the first unreturned `next_chunk` sentinel or null. Text is capped at 8192 UTF-16 units per chunk; page zero denotes metadata. Context chunks can overlap and must not be blindly concatenated into a purported original. It uses the same admission, backend slot, deadline and cancellation path as search. Unknown valid-form document IDs return honest empty context within the selected corpus. No caller-controlled physical table names, paths, fetch URLs or raw provenance are exposed.
+
+Original-document retrieval is a candidate follow-up, not required for this bounded extracted-text interface. If enabled, resolve a document identifier only through an allowlisted manifest of public originals, verify the expected content hash, and return the original bytes without conversion, OCR substitution, watermarks or rewriting. Do not accept an arbitrary filesystem path or URL. Enforce separate byte, transfer-concurrency and request budgets; the search-query limit alone cannot bound download load. Caddy may serve controlled file routes only if they retain that verified identity and access boundary.
 
 Tool metadata declares read-only behavior, but the implementation—not the annotation—must enforce it. Treat retrieved text as untrusted content and avoid mixing it into protocol instructions.
 
 ## Resource and operational limits
 
-The existing search container has a small CPU/RAM allocation; these request ceilings do not establish that it can sustain them. Start with one in-flight backend search, no unbounded queue, a bounded query deadline, bounded body/query lengths and bounded output bytes. Tune concurrency only after keyword and semantic measurements on representative data.
+The existing search container has a small CPU/RAM allocation; these request ceilings do not establish that it can sustain them. Use one locally awaited backend slot, no unbounded queue, a bounded total invocation deadline, bounded body/query lengths and bounded output bytes. Hold the slot across both sequential hybrid legs; never fan them out in parallel. Search upstream bodies are capped at 2 MiB per leg, indexed context at 256 KiB, and projected results at 128 KiB before bounded SDK text/structured duplication. Reject incomplete or diagnostic-bearing backend results, including warning objects returned with HTTP 200 and `timed_out: false`; never forward raw internal diagnostics or silently call a failed leg successful hybrid retrieval. Tune concurrency only after keyword and semantic measurements on representative data.
 
 Disconnect should cancel the active read as far as the SDK/backend allow, release the execution slot, and leave its rate admission counted. Do not advertise durable Tasks, stream replay or incremental result chunks. A normal bounded final result is sufficient for v1. If SSE is used for progress, test buffering/disconnect behavior through the actual ingress; SSE is not a throughput or durability mechanism.
 
@@ -120,15 +123,17 @@ Update Compose with an opt-in frontend service/profile, private backend connecti
 
 ## Acceptance checks
 
-- Anonymous supported client discovers and invokes the tool without login; query identity persists across reconnects.
-- Same-session admissions: exactly 200 allowed, next rejected before backend execution. Independent sessions do not share that session counter.
-- Aggregate admissions across multiple sessions: exactly 800 allowed, next rejected. A saturated global counter blocks otherwise fresh sessions.
+- Anonymous supported client discovers and invokes both tools without login; query identity persists across reconnects.
+- Same-session unit admissions: exactly 200 available, further reservations rejected before backend execution. Mixed cost-one/cost-two calls cannot overshoot or partially debit. Independent sessions do not share that session counter.
+- Aggregate unit admissions across multiple sessions: exactly 800 available, further reservations rejected. A saturated global counter blocks otherwise fresh sessions.
 - Concurrent near-boundary requests never overshoot either limit. Rejections do not partially consume one counter; slot release works on success, timeout and cancellation.
 - Rolling-boundary expiry and retry timing are deterministic. Limit reductions apply to existing history immediately; reusing a native session ID retains its budget; creating another session never resets the global history.
 - Unknown/forged/expired session IDs, arbitrary limiter keys, session floods, bounded-state exhaustion and startup holds behave as documented.
 - Session issuance and cheap protocol traffic cannot bypass global query admission or allocate unbounded resources.
 - Quoted text, query operators, injected identifiers, huge requests and broad filters cannot become arbitrary queries or writes.
-- Keyword/semantic results match the fixture schema; semantic-model incompatibility fails explicitly rather than silently changing mode.
+- Keyword/semantic/hybrid results match the fixture schema; semantic-model incompatibility and partial/warning-bearing legs fail explicitly rather than silently changing mode.
+- Diverse search pages preserve bounded-window semantics and deterministic tie-breaking on a frozen index; context pages preserve document identity and follow sparse chunk indices to an honest final sentinel.
+- Meeting dates are not approval dates; proposed, committee-recommended, council-authorized, executed and spent are different claims. Search does not establish an annual numeric maximum or selected-corpus completeness. Missing source types remain a separate feedback backlog; this iteration acquires no additional documents.
 - Public responses and logs contain no internal paths, raw provenance, credentials or backend error dumps.
 - SDK/client error interop, health/readiness, ingress disconnect behavior and private backend exposure are exercised on the selected deployment path.
 - Multi-worker startup is prevented or explicitly unsupported; cluster-wide claims require a shared-store concurrency test, not a per-process test.
