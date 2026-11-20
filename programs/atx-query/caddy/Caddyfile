@@ -1,0 +1,34 @@
+# Deployment sets MCP_PUBLIC_ADDRESS to its public hostname for automatic HTTPS.
+# Default localhost uses Caddy's local CA; do not disable certificate verification
+# in public clients. Trust the local test CA explicitly when testing HTTPS.
+{
+	admin off
+}
+
+{$MCP_PUBLIC_ADDRESS:localhost} {
+	request_body {
+		max_size 64KB
+	}
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	@frontend path /mcp
+	handle @frontend {
+		reverse_proxy {$MCP_UPSTREAM:mcp:3000} {
+			# MCP may use request-scoped SSE. Do not buffer progress events.
+			flush_interval -1
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 15s
+			}
+		}
+	}
+
+	# Do not publish readiness, administrative or backend routes.
+	handle {
+		respond "Not found" 404
+	}
+}

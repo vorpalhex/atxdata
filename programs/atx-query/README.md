@@ -1,14 +1,17 @@
 # atx-query
 
-Reusable search infrastructure for civic documents. This contribution is AI-assisted;
-its intent is to provide a reproducible Manticore service and explicit archive
-ingestion before implementing a search-provider API or an MCP frontend.
+Reusable search infrastructure for civic documents. Python handles explicit archive
+ingestion; the [Bun/TypeScript MCP frontend](mcp/README.md) provides anonymous,
+read-only search of operator-selected public corpora. Caddy is the HTTPS reverse
+proxy. Original-document retrieval is a candidate follow-up, not part of the initial
+search-only interface; any future returned document must be the unaltered original.
 
-Compose starts **only Manticore**, initially with an empty persistent data volume.
-It does not automatically create tables, download models, ingest data or start MCP/auth.
-The opt-in [ingestion CLI](INGESTION.md) indexes existing Legistar/CivicClerk archives
-and original documents for keyword and native semantic search. `mcp/src/` and
-`mcp/test/` remain reserved for future frontend work.
+The default Compose invocation starts **only Manticore**, initially with an empty
+persistent data volume. It does not automatically create tables, download models or
+ingest data. The opt-in [ingestion CLI](INGESTION.md) indexes existing
+Legistar/CivicClerk archives and original documents for keyword and native semantic
+search. Frontend deployment and client/session configuration are documented in
+[mcp/README.md](mcp/README.md).
 
 ## Start locally
 
@@ -31,12 +34,14 @@ Manticore 29.9.0 manifest includes ARM64 and AMD64 images.
 
 There is no authentication here. Do not publish raw Manticore directly to the
 Internet or broaden the loopback binding without a separate security design.
-Future Compose services can connect to `http://manticore:9308` on the project
-network; a future authenticated MCP frontend should be the user-facing boundary.
+The MCP service connects to `http://manticore:9308` on the project network;
+Caddy terminates HTTPS in front of it. The frontend is deliberately anonymous:
+configure only corpora that are safe for public search, never private archives.
 
 ## Configuration and sizing
 
-- `compose.yaml`: one service, named data volume, bounded logs, SQL readiness check.
+- `compose.yaml`: Manticore enabled by default; MCP and Caddy are opt-in services.
+  Named persistent volumes, bounded logs and readiness checks accompany the stack.
 - `manticore/manticore.conf`: real-time mode, persistent data directory, listeners,
   one search worker and one embedding thread.
 - `manticore/healthcheck.sh`: actual SQL-over-HTTP probe using the image's Bash;

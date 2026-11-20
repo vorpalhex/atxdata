@@ -1,0 +1,6 @@
+node_modules
+.git
+.env*
+coverage
+test
+README.md
