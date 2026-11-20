@@ -1,0 +1,310 @@
+import { sameAcquisition } from "./acquisition-compat";
+import { readCatalog, verifySelection } from "./selection";
+import { Archive } from "./archive";
+import { ensure, object, array, integer } from "./check";
+import {
+  configs,
+  sharing,
+  itemUrl,
+  queryUrl,
+  catalogQuery,
+  validateCatalog,
+  validateItem,
+  validatePublishedItem,
+  publishedStable,
+  publishedRedirect,
+  source,
+  type Source,
+} from "./sources";
+import { terms } from "./rules";
+import {
+  selected,
+  validateLayer,
+  validateFeatures,
+  authoritativeIds,
+  reconcile,
+} from "./geometry";
+import { validateZip } from "./zip";
+export type Command = "rules" | "discover" | "collect" | "sync";
+export class Adapter {
+  constructor(readonly archive: Archive) {
+    for (const [id, c] of Object.entries(configs))
+      archive.store.source(
+        id,
+        c.label,
+        id === "tnr" ? c.layer : `${sharing}/content/items/${c.item}/data`,
+      );
+  }
+  async execute(
+    source: Source,
+    command: Command,
+    options: { termsSha256?: string; resume?: string } = {},
+  ) {
+    ensure(
+      ["tnr", "voter"].includes(source),
+      "city profiles require the general selection engine",
+    );
+    if (command === "collect" && !options.resume) {
+      const prior = this.archive.store.latestCollection(source);
+      if (prior) {
+        await this.verify();
+        return {
+          run: prior.id,
+          reused: true,
+          summary: JSON.parse(prior.summary),
+        };
+      }
+    }
+    if (command !== "rules")
+      ensure(
+        /^[a-f0-9]{64}$/.test(options.termsSha256 ?? ""),
+        "review rules output and supply --terms-sha256 before source traffic",
+      );
+    const run = options.resume
+      ? this.archive.store.resume(options.resume, source, command)
+      : this.archive.store.start(source, command);
+    try {
+      const summary = await this.acquire(
+        run,
+        source,
+        command,
+        options.termsSha256,
+      );
+      this.archive.store.finish(run, "succeeded", undefined, summary);
+      return { run, reused: false, summary };
+    } catch (error) {
+      this.archive.store.finish(
+        run,
+        "failed",
+        error instanceof Error ? error.message : "failed",
+      );
+      throw error;
+    }
+  }
+  private async acquire(
+    run: string,
+    source: Source,
+    command: Command,
+    termsSha256?: string,
+  ): Promise<unknown> {
+    const origins = ["https://www.arcgis.com"];
+    if (source === "tnr") origins.push(new URL(configs.tnr.layer).origin);
+    this.archive.setSpacing(3000);
+    this.archive.guard = (url) =>
+      ensure(
+        origins.includes(new URL(url).origin),
+        "authority outside acquisition allowlist",
+      );
+    const config = configs[source];
+    const item = await this.archive.request(
+      run,
+      "item-before",
+      itemUrl(config.item),
+      "json",
+      (v) => validateItem(v, config.item),
+    );
+    const currentTerms = terms(item);
+    if (command === "rules") {
+      const summary = { source, terms: currentTerms };
+      return summary;
+    }
+    ensure(
+      currentTerms.sha256 === termsSha256,
+      "usage terms changed/unapproved; review rules output",
+    );
+    let summary: unknown;
+    if (command === "discover") summary = await this.discover(run, source);
+    else {
+      if (source === "tnr") await this.features(run, item);
+      else await this.published(run, item);
+      summary = await this.verifyCollection(run, source);
+    }
+    return summary;
+  }
+  private async discover(run: string, source: Source) {
+    return readCatalog(this.archive, run, source, 1000);
+  }
+  private async features(run: string, itemValue: unknown) {
+    const c = configs.tnr,
+      item = object(itemValue);
+    ensure(
+      item.type === "Feature Service" && item.url === c.service,
+      "named catalog service URL/type changed; no identity repair",
+    );
+    const service = object(
+      await this.archive.request(
+        run,
+        "service",
+        queryUrl(c.service, {}),
+        "json",
+      ),
+    );
+    ensure(
+      array(service.layers).some((v) => {
+        const layer = object(v);
+        return (
+          layer.id === 0 &&
+          layer.name === "Travis_County_Commissioner_Precincts"
+        );
+      }),
+      "named service layer changed",
+    );
+    const layer = await this.archive.request(
+      run,
+      "layer",
+      queryUrl(c.layer, {}),
+      "json",
+      validateLayer,
+    );
+    const before = await this.count(run, "before");
+    const count = integer(object(before).count, 1, 10);
+    const ids = await this.ids(run, "before", count);
+    authoritativeIds(ids, count);
+    for (let offset = 0; offset < count; offset += 2) {
+      const page = await this.archive.request(
+        run,
+        `page-${offset}`,
+        queryUrl(c.layer + "/query", {
+          where: "1=1",
+          outFields: selected.join(","),
+          returnGeometry: "true",
+          orderByFields: "OBJECTID ASC",
+          resultRecordCount: "2",
+          resultOffset: String(offset),
+        }),
+        "json",
+        (v) => validateFeatures(v, layer),
+      );
+      ensure(
+        array(object(page).features).length === Math.min(2, count - offset),
+        "short page",
+      );
+      ensure(
+        Boolean(object(page).exceededTransferLimit) === offset + 2 < count,
+        "unexpected transfer-limit flag",
+      );
+    }
+    await this.count(run, "after");
+    await this.ids(run, "after", count);
+  }
+  private count(run: string, when: string) {
+    return this.archive.request(
+      run,
+      `count-${when}`,
+      queryUrl(configs.tnr.layer + "/query", {
+        where: "1=1",
+        returnCountOnly: "true",
+      }),
+      "json",
+      (v) => integer(object(v).count, 1, 10),
+    );
+  }
+  private ids(run: string, when: string, count: number) {
+    return this.archive.request(
+      run,
+      `ids-${when}`,
+      queryUrl(configs.tnr.layer + "/query", {
+        where: "1=1",
+        returnIdsOnly: "true",
+        returnGeometry: "false",
+      }),
+      "json",
+      (v) => authoritativeIds(v, count),
+    );
+  }
+  private async published(run: string, itemValue: unknown) {
+    const item = validatePublishedItem(itemValue),
+      entry = `${sharing}/content/items/${configs.voter.item}/data`;
+    const cached = this.archive.store.observation(run, "published-file");
+    if (!cached) {
+      const url = publishedRedirect(
+        await this.archive.request(run, "published-entry", entry, "redirect"),
+      );
+      await this.archive.request(
+        run,
+        "published-file",
+        url,
+        "zip",
+        async (value) => {
+          ensure(value instanceof Uint8Array, "ZIP bytes missing");
+          await validateZip(value, integer(item.size, 1, 1_000_000));
+        },
+      );
+    }
+    await this.archive.request(
+      run,
+      "item-after",
+      itemUrl(configs.voter.item),
+      "json",
+      (v) => publishedStable(item, v),
+    );
+  }
+  async verifyCollection(run: string, source: Source): Promise<unknown> {
+    const read = (label: string) => this.archive.read(run, label);
+    if (source === "voter") {
+      const item = await read("item-before");
+      publishedStable(item, await read("item-after"));
+      const zip = await read("published-file");
+      ensure(zip instanceof Uint8Array, "ZIP bytes missing");
+      return {
+        source,
+        strategy: configs.voter.strategy,
+        ...(await validateZip(zip, integer(object(item).size, 1, 1_000_000))),
+        publicationDate: null,
+        scope:
+          "one published geographic ZIP; no service content/version equality claim",
+      };
+    }
+    const layer = await read("layer"),
+      before = await read("count-before"),
+      count = integer(object(before).count, 1, 10),
+      actual: number[] = [];
+    for (let offset = 0; offset < count; offset += 2) {
+      const page = await read(`page-${offset}`),
+        ids = validateFeatures(page, layer);
+      ensure(
+        ids.length === Math.min(2, count - offset) &&
+          Boolean(object(page).exceededTransferLimit) === offset + 2 < count,
+        "page completeness changed",
+      );
+      actual.push(...ids);
+    }
+    const ids = reconcile(
+      before,
+      await read("ids-before"),
+      actual,
+      await read("count-after"),
+      await read("ids-after"),
+    );
+    return {
+      source,
+      strategy: configs.tnr.strategy,
+      records: ids.length,
+      ids,
+      spatialReference: object(object(layer).extent).spatialReference,
+      catalogItem: configs.tnr.item,
+      serviceItemId: object(await read("service")).serviceItemId ?? null,
+      publicationDate: null,
+      scope:
+        "bounded full record/native geometry observation, five attributes; not transactional/history/topology proof",
+    };
+  }
+  async verify() {
+    const result = await this.archive.verify();
+    const completed = this.archive.store.completed();
+    for (const run of completed) {
+      const summary = this.archive.store.options(run.id)
+        ? await verifySelection(this.archive, run.id)
+        : await this.verifyCollection(run.id, source(run.source));
+      ensure(
+        sameAcquisition(summary, JSON.parse(run.summary)),
+        "stored summary differs from original content",
+      );
+    }
+    return {
+      ...result,
+      collections: completed.length,
+      status: this.archive.store.status(),
+    };
+  }
+}
