@@ -4,9 +4,9 @@ import {
   inputSchema,
   parseCandidates,
   projectSearch,
+  type ParsedSearchLeg,
 } from "./search";
 import { buildSearchPlan } from "./search-plan";
-import type { Candidate } from "./ranking";
 import type { Config } from "./config";
 import { SchemaCheck } from "./schema";
 import { documentInput, buildDocumentQuery, projectDocument } from "./document";
@@ -44,12 +44,16 @@ export class SearchService {
       signal,
       plan.cost,
       async (read) => {
-        const legs: Candidate[][] = [];
+        const legs: ParsedSearchLeg[] = [];
         for (const leg of plan.legs)
           legs.push(
             leg.body
-              ? parseCandidates(await read(leg.body, 2_097_152), leg.mode)
-              : [],
+              ? parseCandidates(
+                  await read(leg.body, 2_097_152),
+                  leg.mode,
+                  leg.body,
+                )
+              : { candidates: [], mva_filter_warning: false },
           );
         return projectSearch(legs, q, plan.lexical_terms_empty);
       },

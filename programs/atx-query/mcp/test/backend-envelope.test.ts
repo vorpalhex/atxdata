@@ -54,7 +54,7 @@ test("search and context fail closed on warnings/partial or malformed envelopes 
     parseCandidates(
       { ...healthy, warning: "", warnings: [], error: "" },
       "keyword",
-    ),
+    ).candidates,
   ).toHaveLength(1);
   expect(
     projectDocument({ ...healthy, warning: "", warnings: [], error: "" }, q)

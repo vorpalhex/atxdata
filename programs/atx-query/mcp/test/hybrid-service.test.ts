@@ -302,6 +302,10 @@ test("empty lexical normalization reserves two but skips match-all and discloses
       signal(),
     );
     expect(result.lexical_terms_empty).toBe(true);
+    expect(result.mva_filter_warning).toBe(false);
+    expect(result.warnings).toHaveLength(3);
+    expect(result.warnings.join(" ")).not.toContain("MVA");
+    expect(result.warnings.join(" ")).not.toContain("capability advisory");
     expect(bodies).toHaveLength(1);
     expect(bodies[0].knn.query).toBe("who is it");
     expect(service.stats().admitted).toBe(2);

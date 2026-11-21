@@ -98,7 +98,7 @@ test("offset1 is explicitly invalid for a valid singleton bounded candidate pool
   const hits = parseCandidates(
     { hits: { hits: [artificialHit()] } },
     "keyword",
-  );
+  ).candidates;
   expect(pageCandidates(hits, 0, 1, 100).results).toHaveLength(1);
   expect(() => pageCandidates(hits, 1, 1, 100)).toThrow("invalid_offset");
 });

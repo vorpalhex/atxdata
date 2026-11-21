@@ -19,12 +19,12 @@ const hit = (id: string, score: number, doc = id, body = id) => ({
 });
 test("bounded candidate parser accepts100, sorts native scores and rejects101, duplicate IDs, missing semantic distances", () => {
   const hits = Array.from({ length: 100 }, (_, i) => hit(String(i), i));
-  expect(parseCandidates({ hits: { hits } }, "keyword")[0]!.chunk_id).toBe(
-    "99",
-  );
-  expect(parseCandidates({ hits: { hits } }, "semantic")[0]!.chunk_id).toBe(
-    "0",
-  );
+  expect(
+    parseCandidates({ hits: { hits } }, "keyword").candidates[0]!.chunk_id,
+  ).toBe("99");
+  expect(
+    parseCandidates({ hits: { hits } }, "semantic").candidates[0]!.chunk_id,
+  ).toBe("0");
   expect(() =>
     parseCandidates({ hits: { hits: [...hits, hit("101", 101)] } }, "keyword"),
   ).toThrow("upstream_failure");
@@ -83,8 +83,11 @@ test("hybrid projection carries honest bounded-window metadata, grouping and no 
     projectSearch([hundred], { ...q, mode: "keyword" }, false)
       .candidate_limit_reached,
   ).toBe(true);
+  const empty = { candidates: [], mva_filter_warning: false };
   expect(
-    projectSearch([[]], { ...q, mode: "semantic" }, false).results,
+    projectSearch([empty], { ...q, mode: "semantic" }, false).results,
   ).toEqual([]);
-  expect(projectSearch([[], semantic], q, true).lexical_terms_empty).toBe(true);
+  expect(projectSearch([empty, semantic], q, true).lexical_terms_empty).toBe(
+    true,
+  );
 });

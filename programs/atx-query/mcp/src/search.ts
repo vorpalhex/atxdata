@@ -117,6 +117,7 @@ export const outputSchema = z.object({
   candidate_window: z.union([z.literal(100), z.literal(200)]),
   per_leg_cap: z.literal(100),
   candidate_limit_reached: z.boolean(),
+  mva_filter_warning: z.boolean(),
   lexical_terms_empty: z.boolean(),
   warnings: z.array(z.string().max(512)).max(4),
   results: z.array(resultSchema).max(25),
@@ -138,8 +139,8 @@ const hitSchema = z.object({
   _knn_dist: z.number().finite().optional(),
   _source: sourceSchema,
 });
-// Only a healthy envelope is accepted. Nonempty or malformed diagnostics
-// (including Manticore's warning:{reason:...}) never reach public results.
+// Context uses this strict envelope unchanged. Search recognizes only the
+// exact scoped capability advisory below; no backend diagnostic is projected.
 export const backendEnvelope = z.strictObject({
   took: z.number().finite().nonnegative().optional(),
   error: z.literal("").optional(),
@@ -148,8 +149,43 @@ export const backendEnvelope = z.strictObject({
   timed_out: z.literal(false).optional(),
 });
 const responseSchema = backendEnvelope.extend({
+  warning: z
+    .union([
+      z.literal(""),
+      z.strictObject({
+        // Absolute end assertion also rejects a trailing newline. Identifiers
+        // follow the bounded safe local-member grammar, not arbitrary text.
+        reason: z
+          .string()
+          .regex(
+            /^table [a-z][a-z0-9_]{0,63}: use an explicit ANY\(\)\/ALL\(\) around a filter on MVA column(?![\s\S])/,
+          ),
+      }),
+    ])
+    .optional(),
   hits: z.object({ hits: z.array(hitSchema).max(100) }),
 });
+const meetingDateRange = z.object({
+  range: z.object({
+    meeting_dates: z
+      .object({
+        gte: z.number().int().optional(),
+        lte: z.number().int().optional(),
+      })
+      .refine((range) => range.gte !== undefined || range.lte !== undefined),
+  }),
+});
+function hasMeetingDateRange(body?: ReturnType<typeof buildQuery> | null) {
+  return (
+    body?.query?.bool.must.some(
+      (filter) => meetingDateRange.safeParse(filter).success,
+    ) ?? false
+  );
+}
+export interface ParsedSearchLeg {
+  candidates: Candidate[];
+  mva_filter_warning: boolean;
+}
 function publicUrl(raw: string): string | null {
   try {
     const u = new URL(raw);
@@ -174,9 +210,16 @@ export function citation(s: z.infer<typeof sourceSchema>) {
     meeting_dates: s.meeting_dates.slice(0, 64),
   };
 }
-export function parseCandidates(raw: unknown, mode: "keyword" | "semantic") {
+export function parseCandidates(
+  raw: unknown,
+  mode: "keyword" | "semantic",
+  body?: ReturnType<typeof buildQuery> | null,
+): ParsedSearchLeg {
   const parsed = responseSchema.safeParse(raw);
   if (!parsed.success) throw new SearchError("upstream_failure");
+  const mva_filter_warning = typeof parsed.data.warning === "object";
+  if (mva_filter_warning && !hasMeetingDateRange(body))
+    throw new SearchError("upstream_failure");
   const seen = new Set<string>();
   const candidates = parsed.data.hits.hits.map((h) => {
     const score = mode === "keyword" ? h._score : h._knn_dist;
@@ -186,7 +229,7 @@ export function parseCandidates(raw: unknown, mode: "keyword" | "semantic") {
     seen.add(chunk_id);
     return { chunk_id, source: h._source, score };
   });
-  return rankCandidates(candidates, mode);
+  return { candidates: rankCandidates(candidates, mode), mva_filter_warning };
 }
 const scoreKinds = {
   keyword: "lexical_weight",
@@ -194,12 +237,14 @@ const scoreKinds = {
   hybrid: "reciprocal_rank_fusion",
 } as const;
 export function projectSearch(
-  legs: Candidate[][],
+  legs: ParsedSearchLeg[],
   q: SearchInput,
   lexical_terms_empty: boolean,
 ) {
   const window = q.mode === "hybrid" ? 200 : 100;
-  const ranked = q.mode === "hybrid" ? fuse(legs) : legs[0]!;
+  const candidates = legs.map((leg) => leg.candidates);
+  const ranked = q.mode === "hybrid" ? fuse(candidates) : candidates[0]!;
+  const mva_filter_warning = legs.some((leg) => leg.mva_filter_warning);
   const pool = diversify(ranked, q.grouping);
   const page = pageCandidates(pool, q.offset, q.limit, window);
   return outputSchema.parse({
@@ -207,12 +252,18 @@ export function projectSearch(
     grouping: q.grouping,
     candidate_window: window,
     per_leg_cap: 100,
-    candidate_limit_reached: legs.some((leg) => leg.length === 100),
+    candidate_limit_reached: candidates.some((leg) => leg.length === 100),
+    mva_filter_warning,
     lexical_terms_empty,
     warnings: [
       "Recomputed bounded candidate window, not exhaustive; null next_offset only ends this window. Index changes/approximate semantic candidates can change pages.",
       "Scores are not confidence or numeric comparisons. Selected corpus completeness is unverified; meeting dates are not approval dates.",
       "Document grouping suppresses repeated documents and exact full-body whitespace/case duplicates within this window, not global or fuzzy duplicates. Use chunk grouping/context for other evidence.",
+      ...(mva_filter_warning
+        ? [
+            "Known meeting-date MVA capability advisory recognized; the existing implicit inclusive ANY range semantics are retained. Meeting dates are not approval dates.",
+          ]
+        : []),
     ],
     next_offset: page.next_offset,
     results: page.results.map((h) => ({

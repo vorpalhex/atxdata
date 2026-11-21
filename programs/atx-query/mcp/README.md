@@ -133,7 +133,7 @@ Pagination slices this SAME globally ordered/diversified pool, not a backend
 offset before grouping. Return fields: `score_kind`, `grouping`, `results`,
 `next_offset`, `candidate_window` (100 single-mode/200 hybrid), `per_leg_cap` (100),
 `candidate_limit_reached` (at least one leg returned exactly its cap),
-`lexical_terms_empty`, and explicit `warnings`. The cap flag is conservative,
+`lexical_terms_empty`, `mva_filter_warning`, and explicit `warnings`. The cap flag is conservative,
 not an asserted total or proof more matches exist. Follow non-null `next_offset`
 with identical query/mode/corpus/filters/grouping; each page recomputes and is
 charged anew. Repeatability/nonoverlap assumes unchanged index AND candidate
@@ -248,16 +248,30 @@ Snippets are bounded extracted text, not purported original files.
   Search upstream body: **2 MiB per leg** (raised from 256 KiB for fixed 100-hit
   candidates); at most 4 MiB read across a full hybrid, sequentially. Context
   upstream body remains 256 KiB. Oversized/invalid/partial backend responses
-  fail explicitly; no silent clipping or retries. Search and context share a
-  conservative strict healthy-envelope policy: accept only `took` (optional
-  nonnegative finite number), `timed_out` (absent/false), `hits`, and absent/empty
-  diagnostics (`error:""`, `warning:""`, `warnings:[]`). Nonempty string/object
-  warnings (including the pinned backend's `warning:{reason:...}`), malformed
-  diagnostics/shapes or unknown top-level fields fail as sanitized
-  `upstream_failure`; raw reasons/internal names are never forwarded. A rejected
-  first hybrid leg prevents leg two; either rejection retains both reserved
-  units and releases the local slot. This intentionally fails closed on future
-  envelope extensions rather than silently accepting potentially partial work.
+  fail explicitly; no silent clipping or retries. The strict envelope accepts
+  `took` (optional nonnegative finite number), `timed_out` (absent/false), `hits`,
+  and absent/empty diagnostics (`error:""`, `warning:""`, `warnings:[]`).
+  There is ONE narrow search-only exception: an exact `warning` object with ONLY
+  `reason` matching `table <safe_identifier>: use an explicit ANY()/ALL() around a filter on MVA column`,
+  where the identifier is `[a-z][a-z0-9_]{0,63}`, and the actual validated search
+  leg contains a nonempty `range.meeting_dates` filter. No prefixes/suffixes,
+  trailing newlines, extra object fields, warning arrays, string equivalents or
+  combined messages qualify. The pinned backend emits this capability advisory
+  on valid results, including empty results; it does not alone mean partial
+  work. Existing-data point/gap probes support keeping the proven implicit
+  inclusive ANY range. Explicit quantifier field forms fail on the pinned
+  backend and modifiers are ignored, so no unverified replacement syntax is used.
+  A typed parsed leg carries `mva_filter_warning`; public search output aggregates
+  this boolean and adds ONE generic meeting-date capability caveat, never the
+  raw reason or internal table name. False means no recognized advisory was
+  observed, not a guarantee of corpus completeness. Context has no MVA filter
+  and admits NO such exception. Unknown/partial/timeout/malformed diagnostics,
+  extra/combined warnings, errors and unknown top-level fields still fail as
+  sanitized `upstream_failure`, even when the known advisory is also present.
+  A rejected first hybrid leg prevents leg two; either rejection retains both
+  reserved units and releases the local slot. The exception changes no query
+  budgets, sequencing, deadline, upstream bytes, candidate or output caps.
+  Future envelope extensions continue to fail closed.
   Projected result remains
   128 KiB (the SDK also includes text representation, so wire size can be larger,
   still bounded). Backend `max_query_time=4000`, `max_matches=1000`,
