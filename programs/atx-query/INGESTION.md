@@ -79,6 +79,23 @@ also searchable. Related matter dates remain separately labeled metadata rather
 than being asserted as attachment dates. Public source URLs take precedence over
 local duplicate-copy URLs. Database reads are read-only transactions; archives are not migrated.
 
+Chunking policy `wordpiece-pages-layout-v2` preserves extracted spaces, tabs,
+line endings, blank lines and indentation instead of collapsing whitespace.
+Inter-token whitespace belongs to the following token window, so spacing is
+retained even at chunk boundaries; overlap still repeats source text. NUL bytes
+are removed as before, and whitespace-only pages emit no chunks. Token budgets
+are checked again on each exact emitted body, including WordPiece boundary cuts.
+This preserves layout supplied by the extractor; it does not reconstruct table
+cells, repeat table headers, keep whole rows together or interpret redlines.
+
+The version change intentionally changes chunk IDs and snapshot identity. Existing
+indexed text is not repaired by updating this code or restarting MCP. Re-run
+`prepare`, `encode` and `index` against the complete existing source set, preferably
+in a separate work directory, and validate the new snapshot before publication.
+Verified extraction caches may be reused; old vector snapshots must not be relabeled
+as the new corpus. No additional document retrieval is needed, and original bytes
+remain unchanged. Retain the previous published snapshot for rollback.
+
 `encode` uses normalized 384-D MiniLM document vectors. The default encoder is
 `sentence-transformers/all-MiniLM-L6-v2` at revision
 `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. A completed cache is hash-checked before

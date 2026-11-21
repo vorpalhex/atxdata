@@ -33,7 +33,7 @@ def atomic_text(path):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
-CHUNK_VERSION = 'wordpiece-pages-v1'
+CHUNK_VERSION = 'wordpiece-pages-layout-v2'
 
 
 def digest(value):
@@ -58,23 +58,31 @@ def chunk_id(document_id, chunk):
     return int(digest([CHUNK_VERSION, document_id, chunk])[:16], 16) % (2**63 - 1) + 1
 
 
+def _chunk_body(text, offsets, start, end):
+    # Assign inter-token whitespace to the following token window. Keep the
+    # token start when normalizer offsets overlap (e.g. Unicode expansion).
+    left = 0 if start == 0 else min(offsets[start - 1][1], offsets[start][0])
+    right = len(text) if end == len(offsets) else offsets[end - 1][1]
+    return text[left:right]
+
+
 def chunk_pages(pages, tokenizer, *, max_tokens=254, overlap=32):
     if max_tokens < 1 or not 0 <= overlap < max_tokens:
         raise ValueError('Require max_tokens > overlap >= 0')
     index = 0
     for page, raw in pages:
-        text = ' '.join(raw.replace('\x00', '').split())
+        text = raw.replace('\x00', '')
         offsets = tokenizer.encode(text, add_special_tokens=False).offsets
         start = 0
         while start < len(offsets):
             end = min(start + max_tokens, len(offsets))
-            body = text[offsets[start][0]:offsets[end-1][1]]
+            body = _chunk_body(text, offsets, start, end)
             # A cut inside a WordPiece can change tokenization at the new boundary.
             while len(tokenizer.encode(body, add_special_tokens=False).ids) > max_tokens:
                 end -= 1
                 if end <= start:
                     raise ValueError('Tokenizer cannot represent a nonempty bounded chunk')
-                body = text[offsets[start][0]:offsets[end-1][1]]
+                body = _chunk_body(text, offsets, start, end)
             yield {'page': page, 'chunk_index': index, 'body': body}
             index += 1
             if end == len(offsets):

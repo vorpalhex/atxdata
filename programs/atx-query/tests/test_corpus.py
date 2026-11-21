@@ -22,6 +22,98 @@ def test_chunks_cover_tail_and_preserve_page_citations():
     assert 'w6' in chunks[0]['body'].split() and 'w6' in chunks[1]['body'].split()
 
 
+def test_chunks_preserve_table_layout_whitespace():
+    text = '\n  Project\t       Award       Status\n  Sand Hill     $50,000,000  Cancelled\n\n'
+    chunks = list(chunk_pages([(9, text)], tokenizer(), max_tokens=100, overlap=0))
+    assert chunks == [{'page': 9, 'chunk_index': 0, 'body': text}]
+
+
+@pytest.mark.parametrize('separator', ['\n    ', '\r\n\t', '\t  ', '\n\n  ', '\u00a0\u2003'])
+def test_nonoverlapping_chunks_retain_whitespace_at_boundaries(separator):
+    text = '  w0 w1' + separator + 'w2 w3' + separator + 'w4 w5  \n'
+    chunks = list(chunk_pages([(2, text)], tokenizer(), max_tokens=2, overlap=0))
+    assert ''.join(c['body'] for c in chunks) == text
+    assert all(len(tokenizer().encode(c['body'], add_special_tokens=False).ids) <= 2
+               for c in chunks)
+    assert [c['chunk_index'] for c in chunks] == [0, 1, 2]
+
+
+def test_overlapping_chunks_keep_row_indentation_and_columns():
+    text = 'w0 w1\n    w2\tw3\n    w4 w5\n'
+    chunks = list(chunk_pages([(4, text)], tokenizer(), max_tokens=4, overlap=2))
+    assert chunks[0]['body'] == 'w0 w1\n    w2\tw3'
+    assert chunks[1]['body'] == '\n    w2\tw3\n    w4 w5\n'
+    assert all(c['page'] == 4 for c in chunks)
+
+
+def test_wordpiece_boundary_rechecking_preserves_layout_and_token_budget():
+    tok = Tokenizer(models.WordPiece(
+        {'[UNK]': 0, 'a': 1, '##bcd': 2, 'b': 3, '##c': 4, '##d': 5},
+        unk_token='[UNK]'))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    text = '  abcd\t e\n    f  g\n'
+    chunks = list(chunk_pages([(1, text)], tok, max_tokens=3, overlap=2))
+    assert chunks[0]['body'] == '  abcd\t e'
+    assert chunks[-1]['body'].endswith('f  g\n')
+    assert all(len(tok.encode(c['body'], add_special_tokens=False).ids) <= 3
+               for c in chunks)
+
+
+def test_overlapping_normalizer_offsets_do_not_drop_unicode_characters():
+    from tokenizers import normalizers
+    tok = Tokenizer(models.WordPiece(
+        {'[UNK]': 0, 'f': 1, '##f': 2, '##i': 3}, unk_token='[UNK]'))
+    tok.normalizer = normalizers.NFKC()
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    text = '  \ufb03\t w0\n   w1\n'
+    chunks = list(chunk_pages([(1, text)], tok, max_tokens=3, overlap=2))
+    assert chunks[1]['body'] == '\ufb03'
+    assert chunks[-1]['body'].endswith('w1\n')
+    assert all(len(tok.encode(c['body'], add_special_tokens=False).ids) <= 3
+               for c in chunks)
+
+
+def test_unrepresentable_normalizer_unit_fails_instead_of_exceeding_budget():
+    from tokenizers import normalizers
+    tok = Tokenizer(models.WordPiece(
+        {'[UNK]': 0, 'f': 1, '##f': 2, '##i': 3}, unk_token='[UNK]'))
+    tok.normalizer = normalizers.NFKC()
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    with pytest.raises(ValueError, match='cannot represent a nonempty bounded chunk'):
+        list(chunk_pages([(1, '\ufb03')], tok, max_tokens=2, overlap=0))
+
+
+def test_special_tokens_do_not_spend_the_content_chunk_budget():
+    from tokenizers import processors
+    tok = tokenizer()
+    tok.post_processor = processors.TemplateProcessing(
+        single='[CLS] $A [SEP]', special_tokens=[('[CLS]', 101), ('[SEP]', 102)])
+    text = 'w0\tw1\n   w2\n'
+    chunks = list(chunk_pages([(1, text)], tok, max_tokens=1, overlap=0))
+    assert len(chunks) == 3
+    assert ''.join(c['body'] for c in chunks) == text
+    assert all(len(tok.encode(c['body'], add_special_tokens=False).ids) == 1
+               for c in chunks)
+
+
+def test_unrepresentable_later_unit_never_emits_an_empty_chunk():
+    from tokenizers import normalizers
+    tok = Tokenizer(models.WordPiece(
+        {'[UNK]': 0, 'f': 1, '##f': 2, '##i': 3}, unk_token='[UNK]'))
+    tok.normalizer = normalizers.NFKC()
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    chunks = chunk_pages([(1, 'w0 \ufb03')], tok, max_tokens=2, overlap=0)
+    assert next(chunks)['body'] == 'w0'
+    with pytest.raises(ValueError, match='cannot represent a nonempty bounded chunk'):
+        next(chunks)
+
+
+def test_blank_pages_and_nul_sanitation_remain_safe():
+    chunks = list(chunk_pages([(1, ' \t\n'), (2, '  w0\x00\t w1\n')], tokenizer(),
+                             max_tokens=4, overlap=0))
+    assert chunks == [{'page': 2, 'chunk_index': 0, 'body': '  w0\t w1\n'}]
+
+
 def test_ids_are_stable_order_independent_and_content_sensitive():
     chunk = {'page': 1, 'chunk_index': 0, 'body': 'budget grants'}
     assert chunk_id('doc-a', chunk) == chunk_id('doc-a', chunk)
@@ -61,6 +153,29 @@ def test_prepare_dedupes_bytes_retains_all_dates_and_is_repeatable(tmp_path):
     assert rows[0]['meeting_dates']==[20260101,20260201]
     assert len(rows[0]['provenance'])==2
     assert any('tail' in r['body'] for r in rows)
+
+
+def test_prepare_preserves_cached_layout_and_versions_new_chunk_policy(tmp_path):
+    import json
+    from atx_query.corpus import prepare
+    text = '  Heading\tAmount\n  Grant\t\t$50,000,000\n\n'
+    source = tmp_path / 'layout.txt'
+    source.write_text(text)
+    calls = []
+
+    def extract(path):
+        calls.append(path)
+        return [(3, path.read_text())]
+
+    work = tmp_path / 'work'
+    first = prepare([record(source)], work, tokenizer(), extractor=extract)
+    second = prepare([record(source)], work, tokenizer(), extractor=extract)
+    row = json.loads((work / 'corpus.jsonl').read_text())
+    assert row['body'] == text
+    assert row['page'] == 3
+    assert len(calls) == 1
+    assert first['input_id'] == second['input_id']
+    assert second['chunking']['version'] == 'wordpiece-pages-layout-v2'
 
 
 def test_prepare_explicit_local_document_source_is_not_skipped(tmp_path):
