@@ -4,6 +4,13 @@ Bun **1.3.14**, TypeScript, official `@modelcontextprotocol/server` **2.4.0**;
 interoperability tests use official `@modelcontextprotocol/client` **2.4.0**.
 Dependencies are exact-pinned in `package.json` and `bun.lock`.
 
+Optional `get_original_document` is disabled by default. It uses the official AWS
+S3 client/request presigner, a read-only schema-v1 SQLite catalog, and a separate
+shared link-issuance budget; it returns metadata plus a version-pinned download
+URL, not inline bytes. See [verified originals](../ORIGINALS.md) for the Python
+publisher, explicit configuration/credentials, byte-integrity contract and
+isolated pinned-RustFS test recipe. Existing search/context budgets are unchanged.
+
 ## Wire contract and clients
 
 Configure only the MCP URL. `/mcp` uses the SDK's official
@@ -209,12 +216,12 @@ plain-text body-prefix snippet (maximum 1200 units), and score. `lexical_weight`
 means higher is better; `cosine_distance` means lower is better;
 `reciprocal_rank_fusion` means higher fused rank weight is better. None is a
 probability. Retrieved text is untrusted. Embeddings, provenance and physical
-table names are not projected. No generic SQL, arbitrary paths/URLs, writes,
-external URL fetching, or original-document retrieval is exposed.
-
-**Original document fetching is deferred. It remains a candidate feature only;
-any document returned by that future feature MUST be an unaltered original.**
-Snippets are bounded extracted text, not purported original files.
+table names are not projected. No generic SQL, arbitrary paths/URLs, writes or
+source-URL fetching is exposed. Snippets are bounded extracted text, not purported
+original files. Optional `get_original_document` is separate from these text tools:
+it issues a version-pinned link only for explicitly published, corpus-allowlisted,
+verified unchanged archived bytes. It is disabled by default. See
+[verified originals](../ORIGINALS.md) for its independent budget and configuration.
 
 ## Admission, resource bounds and errors
 

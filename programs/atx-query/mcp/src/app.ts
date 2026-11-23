@@ -5,6 +5,7 @@ import { SearchError } from "./admission";
 import { Sessions } from "./sessions";
 import { SearchService } from "./service";
 import { McpSession } from "./mcp-session";
+import { OriginalService } from "./original-service";
 function requestError(error: unknown) {
   if (error instanceof SearchError)
     return Response.json(
@@ -22,6 +23,7 @@ function requestError(error: unknown) {
 }
 class Application {
   private service: SearchService;
+  private originals?: OriginalService;
   private context = new AsyncLocalStorage<AbortSignal>();
   private cleanup = new Set<Promise<void>>();
   private sessions: Sessions<McpSession>;
@@ -34,6 +36,7 @@ class Application {
     private clock: () => number,
   ) {
     this.service = new SearchService(c, clock);
+    if (c.originals) this.originals = new OriginalService(c, clock);
     this.sessions = new Sessions(c, (entry) => this.dispose(entry), clock);
     this.timer = setInterval(() => this.sessions.sweep(), 1000);
     this.timer.unref();
@@ -44,11 +47,17 @@ class Application {
     void pending.finally(() => this.cleanup.delete(pending));
   }
   private reserve() {
-    const entry = new McpSession(this.c, this.service, this.context, {
-      delete: (id) => this.sessions.delete(id),
-      current: (id) => this.sessions.get(id),
-      closed: () => this.closed,
-    });
+    const entry = new McpSession(
+      this.c,
+      this.service,
+      this.context,
+      {
+        delete: (id) => this.sessions.delete(id),
+        current: (id) => this.sessions.get(id),
+        closed: () => this.closed,
+      },
+      this.originals,
+    );
     // Reserve synchronously, including pending handshakes, before connect/body reads.
     entry.id = this.sessions.reserve(entry);
     return entry;
@@ -117,12 +126,18 @@ class Application {
     }
   }
   stats() {
-    return this.service.stats();
+    return {
+      ...this.service.stats(),
+      ...(this.originals
+        ? { originals: this.originals.admission.stats() }
+        : {}),
+    };
   }
   async close() {
     this.closed = true;
     clearInterval(this.timer);
     this.service.close();
+    this.originals?.close();
     this.sessions.close();
     await Promise.all([...this.cleanup]);
   }

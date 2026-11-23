@@ -1,0 +1,20 @@
+name: ${ORIGINALS_TEST_PROJECT:?Set a unique disposable ORIGINALS_TEST_PROJECT}
+services:
+  s3:
+    image: docker.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+    command: ["/data"]
+    cpus: 0.5
+    mem_limit: 512m
+    memswap_limit: 512m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${ORIGINALS_TEST_PORT:-0}:9000"
+    environment:
+      RUSTFS_ACCESS_KEY: atx-fixture-only
+      RUSTFS_SECRET_KEY: atx-fixture-secret-not-for-production
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - fixture-data:/data
+volumes:
+  fixture-data: {}

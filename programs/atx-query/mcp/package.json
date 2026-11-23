@@ -10,6 +10,8 @@
     "format:check": "prettier --check src test package.json"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1176.0",
+    "@aws-sdk/s3-request-presigner": "3.1176.0",
     "@modelcontextprotocol/server": "2.4.0",
     "zod": "4.3.6"
   },

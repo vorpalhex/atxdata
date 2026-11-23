@@ -1,3 +1,4 @@
+import { originalsConfig } from "./original-config";
 type Environment = Record<string, string | undefined>;
 function integer(
   env: Environment,
@@ -93,6 +94,7 @@ export function config(env: Environment = process.env) {
   );
   const bind = bindHost(env.MCP_HOST ?? "127.0.0.1");
   return {
+    originals: originalsConfig(env),
     aliases,
     backendUrl,
     hosts,
