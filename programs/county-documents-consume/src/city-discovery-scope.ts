@@ -1,4 +1,8 @@
-import { cityPublication } from "./city-publications";
+import {
+  cityPublication,
+  cityDate,
+  councilMeetingDate,
+} from "./city-publications";
 
 export type CityDiscoveryScope = { year?: string; date?: string };
 
@@ -54,6 +58,10 @@ export function cityDiscoveryLinkSelected(
   selected?: string,
 ): boolean {
   if (!cityPublication(source)) return true;
+  const pathname = new URL(link.url).pathname;
+  const meetingDate =
+    source === "austin-council-archives" ? councilMeetingDate(pathname) : null;
+  if (meetingDate && cityDate(link.label)?.date !== meetingDate) return false;
   const labels = link.label.match(/\b\d{4}\b/g) ?? [];
   return yearsAgree([...routeYears(link.url), ...labels], selected);
 }

@@ -22,19 +22,21 @@ Use this skill when the job is not "look around" but "cover the whole bounded do
 
 Before opening files in detail, write down what counts as in scope and out of scope. The search space must be finite, enumerable, and reproducible.
 
+The `TMP` prefix in the examples is a non-resolving placeholder for an operator-selected scratch directory; substitute it before running a command.
+
 ```bash
 # Source-code example: enumerate all tracked project files.
-git ls-files > /tmp/all-files.txt
-wc -l /tmp/all-files.txt
-# 842 /tmp/all-files.txt
+git ls-files > TMP/all-files.txt
+wc -l TMP/all-files.txt
+# 842 TMP/all-files.txt
 
 # Directory example: enumerate PDFs recursively.
-find ./agendas -type f -iname '*.pdf' | sort > /tmp/all-pdfs.txt
-wc -l /tmp/all-pdfs.txt
-# 37 /tmp/all-pdfs.txt
+find ./agendas -type f -iname '*.pdf' | sort > TMP/all-pdfs.txt
+wc -l TMP/all-pdfs.txt
+# 37 TMP/all-pdfs.txt
 
 # Mixed file example: enumerate documents and data files.
-find ./records -type f \( -iname '*.pdf' -o -iname '*.docx' -o -iname '*.csv' \) | sort > /tmp/all-records.txt
+find ./records -type f \( -iname '*.pdf' -o -iname '*.docx' -o -iname '*.csv' \) | sort > TMP/all-records.txt
 # Produces a deterministic manifest of files to process.
 ```
 
@@ -188,8 +190,8 @@ sed -n '1,220p' src/billing/invoice.ts
 For PDFs or documents, extract text and keep page references when possible.
 
 ```bash
-pdftotext -layout agendas/2026-05-18-council-agenda.pdf /tmp/agenda.txt
-rg -n "public hearing|ordinance|contract|budget|zoning" /tmp/agenda.txt
+pdftotext -layout agendas/2026-05-18-council-agenda.pdf TMP/agenda.txt
+rg -n "public hearing|ordinance|contract|budget|zoning" TMP/agenda.txt
 # Extracts reviewable text; use page-aware tools if citations need page numbers.
 ```
 
@@ -339,10 +341,10 @@ rg -n "smtp|email|mail|send|notify|resend|ses|postmark|mailgun|nodemailer" .
 For document reviews, sample the extraction quality and record blocked files clearly.
 
 ```bash
-find ./agendas -type f -iname '*.pdf' | sort > /tmp/pdfs.txt
+find ./agendas -type f -iname '*.pdf' | sort > TMP/pdfs.txt
 while IFS= read -r pdf; do
   pdftotext "$pdf" - | head -n 5 >/dev/null || printf 'blocked extraction: %s\n' "$pdf"
-done < /tmp/pdfs.txt
+done < TMP/pdfs.txt
 # Any blocked extraction must appear in the final residual risk.
 ```
 

@@ -32,8 +32,17 @@ const RELEVANT: Record<Source, RegExp> = {
   "election-documents":
     /results|reconcil|certif|audit|precinct|archive|past|histor|next|previous|page\s*\d/i,
 };
+/** City navigation has no supported whitespace, fragment or repaired path aliases. */
+function requireLiteralCityLink(source: Source, raw: string): void {
+  if (
+    cityPublication(source) &&
+    /[\s\u0000-\u001f\u007f\\\\#%]|(?:^|\/)\.{1,2}(?:\/|$)/.test(raw)
+  )
+    throw Error("not a literal City discovery link");
+}
 /** Narrow source paths AND actual retained link required. Never a general same-host crawler. */
 export function pageUrl(source: Source, raw: string, base: string): string {
+  requireLiteralCityLink(source, raw);
   const value = officialUrl(source, raw, base),
     url = new URL(value);
   if (cityPublication(source) && !cityPage(source, url))
