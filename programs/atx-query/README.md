@@ -107,3 +107,8 @@ corpora, secrets, hostnames, ingress/TLS/auth, backups and operator-specific ove
 in a separate deployment repository. That repository can reference this Compose
 file and supply its own overrides/config mount; do not copy private settings back
 into this public baseline. No deployment repository is created by this scaffold.
+
+[Production deployment tasks](DEPLOYMENT.md) track the required full civic release,
+including spending, contracts, purchase orders, votes, Council documents and Travis
+County records. Storage, IAM, uploads, ingress and operations are deployment work;
+publication approval and source-preparation status are recorded separately.

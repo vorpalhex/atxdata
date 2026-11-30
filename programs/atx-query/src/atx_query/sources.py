@@ -131,6 +131,16 @@ def read_civicclerk(database: Path, path_maps: list[tuple[Path, Path]] = []) -> 
             yield SourceRecord(key, meta['title'], meta['source_url'], meta['kind'], (_date(meeting['meeting_date']),), path=path, expected_sha256=meta['sha256'], metadata=meta)
 
 
+def read_socrata_archive(root: Path) -> Iterable[SourceRecord]:
+    from .native_socrata import read_socrata_archive as read
+    return read(root)
+
+
+def read_county_documents(database: Path) -> Iterable[SourceRecord]:
+    from .native_county import read_county_documents as read
+    return read(database)
+
+
 def read_documents(root: Path) -> Iterable[SourceRecord]:
     root = Path(root).absolute()
     if any(p.is_symlink() for p in (root, *root.parents)) or not (root.is_dir() or root.is_file()):

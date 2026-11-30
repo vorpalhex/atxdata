@@ -212,8 +212,22 @@ def _extract_group(item, cache, extractor, identity):
     return key, result
 
 
+def validate_original_only(original_only, groups):
+    """Admit only explicit exact-byte file IDs already verified by discovery."""
+    import re
+    selected = dict(original_only or {})
+    for key, reason in selected.items():
+        if not isinstance(key, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', key):
+            raise ValueError('Original-only requires sha256:<64 lowercase hex> file ID')
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+            raise ValueError('Original-only reason must contain 1–500 characters of nonblank text')
+        if key not in groups:
+            raise ValueError(f'Unknown or invalid original-only file ID: {key}')
+    return dict(sorted(selected.items()))
+
+
 def prepare(records, work_dir, tokenizer, *, max_tokens=254, overlap=32, workers=4,
-            extractor=None, model_identity=None):
+            extractor=None, model_identity=None, original_only=None):
     from collections import Counter
     from concurrent.futures import ThreadPoolExecutor
     if extractor is None:
@@ -222,6 +236,9 @@ def prepare(records, work_dir, tokenizer, *, max_tokens=254, overlap=32, workers
     records = list(records)
     work_dir = Path(work_dir)
     validate_source_paths(work_dir, (r.path for r in records))
+    validate_source_paths(work_dir, (r.metadata.get('original_path') for r in records))
+    groups, audit = _group_records(records)
+    original_only = validate_original_only(original_only, groups)
     identity = extractor_identity(extractor)
     model_identity = model_identity or {}
     tokenizer_identity = {'model': model_identity.get('model'),
@@ -230,7 +247,8 @@ def prepare(records, work_dir, tokenizer, *, max_tokens=254, overlap=32, workers
     work_dir.mkdir(parents=True, exist_ok=True)
     cache = work_dir / 'extracted'
     cache.mkdir(exist_ok=True)
-    groups, audit = _group_records(records)
+    from .capture_links import write_capture_links
+    capture_links = write_capture_links(records, work_dir)
     counts = Counter(r['status'] for r in audit)
     counts.update(source_records=len(records), unique_files=sum(k.startswith('sha256:') for k in groups),
                   metadata_records=sum(k.startswith('metadata:') for k in groups), chunks=0)
@@ -239,7 +257,9 @@ def prepare(records, work_dir, tokenizer, *, max_tokens=254, overlap=32, workers
     ids = set()
     with atomic_text(corpus) as output, ThreadPoolExecutor(max_workers=workers) as pool:
         jobs = sorted(groups.items())
-        results = pool.map(lambda item: _extract_group(item, cache, extractor, identity), jobs)
+        results = pool.map(lambda item: (
+            (item[0], {'status': 'original_only', 'pages': [], 'reason': original_only[item[0]]})
+            if item[0] in original_only else _extract_group(item, cache, extractor, identity)), jobs)
         for number, (key, result) in enumerate(results, 1):
             group = groups[key]
             refs = sorted(group['refs'], key=lambda r: (
@@ -251,7 +271,8 @@ def prepare(records, work_dir, tokenizer, *, max_tokens=254, overlap=32, workers
                 audit.append({'document_id': key, 'status': 'cache_invalid',
                               'error': result['cache_invalid'], 'provenance': refs})
             audit.append({'document_id': key, 'status': result['status'],
-                          'error': result.get('error'), 'provenance': refs})
+                          'error': result.get('error'), 'provenance': refs,
+                          **({'reason': result['reason']} if key in original_only else {})})
             dates = sorted({date for r in refs for date in r['meeting_dates']})
             for chunk in chunk_pages(result['pages'], tokenizer, max_tokens=max_tokens, overlap=overlap):
                 row_id = chunk_id(key, chunk)
@@ -272,8 +293,10 @@ def prepare(records, work_dir, tokenizer, *, max_tokens=254, overlap=32, workers
             stream.write(json.dumps(entry, ensure_ascii=False) + '\n')
     errors = sum(counts[s] for s in ['missing_file', 'hash_mismatch', 'source_error', 'extraction_error'])
     corpus_sha = file_hash(corpus)
-    manifest = {'version': 1, 'status': 'failed' if errors or not counts['chunks'] else 'prepared',
-                'input_id': digest([CHUNK_VERSION, corpus_sha, max_tokens, overlap, tokenizer_identity]),
+    manifest = {'version': 1, **capture_links, 'status': 'failed' if errors or not counts['chunks'] else 'prepared',
+                'input_id': digest([CHUNK_VERSION, corpus_sha, max_tokens, overlap, tokenizer_identity]
+                                   + ([original_only] if original_only else [])),
+                'original_only': original_only,
                 'tokenizer': tokenizer_identity,
                 'corpus_sha256': corpus_sha, 'counts': dict(counts),
                 'chunking': {'version': CHUNK_VERSION, 'max_tokens': max_tokens, 'overlap': overlap},

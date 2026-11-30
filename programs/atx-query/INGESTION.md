@@ -59,6 +59,66 @@ uv run --frozen atx-query-ingest prepare \
 Longest-prefix mapping wins. No workstation paths, database locations, hostnames,
 credentials, or actual archive content are baked into the program.
 
+## Native Socrata and county-documents archives
+
+Both new flags are repeatable, explicit offline sources for `prepare`/`ingest`:
+
+```sh
+uv run --locked atx-query-ingest prepare --work-dir data/runtime \
+  --socrata-archive data/example-archives/socrata/archive \
+  --county-documents-db data/example-archives/council/city-archive/documents.sqlite
+```
+
+`--socrata-archive` takes the native root containing `data.sqlite` and
+`transport/state.sqlite`; HTTP response `.body` files remain under `transport/`.
+It supports Austin spending (`8c6z-qnmj`), contracts (`84ih-p28j`), purchase
+orders (`3ebq-e9iz`), and council votes (`3c89-i35a`). Every supplied snapshot
+must be complete. The adapter verifies frozen selection/run/source identity,
+retained catalog membership, start/end count and schema revision, terminal empty
+page, ordered page inventory, exact raw row derivation, opaque row IDs, and each
+corresponding capture's HTTP URL, successful attempt, SHA256 and byte size.
+Count/revision consistency is not a transactional upstream snapshot guarantee.
+The native `where` selection is preserved, not widened or silently replaced.
+
+Rows are synthetic inline metadata (`metadata:` document IDs, page zero), not
+original documents. Field names, decimal scales, leading zeros and IDs survive;
+number tokens are represented losslessly as strings, as in the native collector.
+The shared date filter uses `chk_eft_iss_dt` for spending, `award_date` for purchase
+orders, and `meeting_date` for votes. Contracts have **no projected award date**;
+all source date fields remain literal searchable metadata, including unusual
+upstream dates. Build/retrieval dates are not substituted for transaction dates.
+
+`--county-documents-db` takes the native county-documents SQLite database, also
+used by the gathered City Council archive. It selects registered PDF captures,
+not directory contents, wire duplicates, or analyst reports. Published versions
+are preferred; complete HTTP attempts with registered, promoted, hash/size-checked
+PDF candidates are the fallback. URL/date/kind come from corresponding archive
+observations; missing dates remain absent. A `.candidate` is extracted by its PDF
+signature, in place: no renamed copy or source write is needed. Metadata labels
+`published-validation-record` and `byte-verified-unvalidated` distinguish retained
+validation records from byte-only evidence. Existing validation JSON is retained
+unchanged; inclusion is **not** a claim of semantic validation or a repaired pass.
+Publication of all gathered PDFs, including the latter, requires source-owner
+approval (approved for this launch).
+
+All database reads use `mode=ro`, query-only transactions and SQLite's normal WAL
+visibility, not `immutable=1`. There is no source HTTP request, migration, source
+writer, or new acquisition behavior. Supply the complete intended source set on
+every run; native sources do not use the Legistar/CivicClerk path-map convention.
+
+`manifest.json.original_captures` inventories exact original capture IDs
+(`sha256:<hash>`), hashes, byte sizes and paths. `derived-originals.jsonl` maps
+each synthetic row's `derived_document_id` and source row/asset/snapshot identity
+to its `original_document_id`; its path/hash/count appear in the manifest.
+Chunk provenance also retains this link and original capture path/hash. The
+original for a tabular row is the entire **upstream HTTP page**, never a
+reserialized row JSON document. Preparation rechecks capture bytes after source
+discovery. The exact-byte original catalog/get-original contract is unchanged:
+metadata IDs cannot be registered as originals. A deployment must register the
+capture hashes with explicit configured corpus labels and project row links to
+those capture IDs before exposing original-download links. This adapter does not
+change MCP or implement that deployment projection.
+
 ## Separate/checkpointed phases
 
 ```sh
@@ -127,6 +187,29 @@ footprint while every old snapshot is kept. Inspect `SHOW CREATE TABLE atx_docum
 and take backups before manually retiring old physical tables.
 
 ## Runtime artifacts and failures
+
+### Explicit original-only exception
+
+An operator-approved original whose text cannot be extracted can remain available
+as exact original bytes without blocking the complete source snapshot. On
+`prepare` or `ingest`, repeat `--original-only 'sha256:<64 lowercase hex>=REASON'`
+for each approved file. Supply the **same complete source set**; do not remove its
+family or replace/repair the source PDF. Reasons must contain nonblank text and
+be at most 500 characters. IDs must identify a supplied, byte-verified file;
+unknown IDs, metadata IDs, malformed IDs and duplicate flags are refused before
+runtime output/model loading. The Python `prepare` API accepts an optional
+`original_only={document_id: reason}` map.
+
+Only extraction is skipped: source path, archive schema, size and hash validation
+remain mandatory. The original remains counted in `unique_files`, its provenance
+and any original-capture inventory remain intact, and original publication must
+still include it. It emits no searchable chunks, fake empty pages, or extraction
+cache. `audit.jsonl` records `status: original_only` and the approval reason, not
+`extracted` or `empty_no_text`; `manifest.json.original_only` records the per-ID
+approvals and binds them into `input_id`. Changing a reason changes that identity.
+Unlisted extraction errors still fail closed. This is not semantic validation,
+OCR, source repair, acquisition, or permission to omit other gathered originals.
+The extractor implementation and valid extraction-cache identities are unchanged.
 
 Keep `--work-dir` outside the public checkout (or in its ignored `data/` directory).
 It must not be inside a `--documents` source tree. It contains original-derived

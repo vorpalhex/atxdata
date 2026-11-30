@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import sys
 import uuid
-from .corpus import prepare, write_json, validate_source_paths
+from .corpus import prepare, write_json, validate_source_paths, validate_original_only, _group_records
 from .encoding import ENCODER_MODEL, ENCODER_REVISION, QUERY_MODEL, load_tokenizer, encode_corpus, validate_revision
 from .manticore import index_corpus, checked_alias
 
@@ -25,6 +25,17 @@ def positive(value):
     number = int(value)
     if number < 1: raise argparse.ArgumentTypeError('Must be positive')
     return number
+
+
+def original_only_value(value):
+    key, separator, reason = value.partition('=')
+    try:
+        if not separator:
+            raise ValueError('Expected sha256:<64 lowercase hex>=REASON')
+        validate_original_only({key: reason}, {key: None})
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return key, reason
 
 
 @contextmanager
@@ -53,9 +64,13 @@ def parser():
         if phase in ('prepare','ingest'):
             command.add_argument('--legistar-db', type=Path, action='append', default=[])
             command.add_argument('--civicclerk-db', type=Path, action='append', default=[])
+            command.add_argument('--socrata-archive', type=Path, action='append', default=[], help='Native archive root with data.sqlite and transport/state.sqlite')
+            command.add_argument('--county-documents-db', type=Path, action='append', default=[], help='Native documents.sqlite, including registered byte-verified PDF candidates')
             command.add_argument('--documents', type=Path, action='append', default=[], help='Original file or originals-only directory; do not point at mixed analysis/code trees')
             command.add_argument('--path-map', type=path_map, action='append', default=[])
             command.add_argument('--workers', type=positive, default=4)
+            command.add_argument('--original-only', type=original_only_value, action='append', default=[],
+                                 help='Retain exact original without search text: sha256:<64 lowercase hex>=REASON; repeatable, explicit approval only')
         if phase in ('index','ingest'):
             command.add_argument('--url', default=os.environ.get('MANTICORE_URL', 'http://127.0.0.1:9308'))
             command.add_argument('--table', default='atx_documents')
@@ -71,18 +86,26 @@ def parser():
 
 
 def collect(args):
-    from .sources import read_legistar, read_civicclerk, read_documents
+    from .sources import (
+        read_civicclerk,
+        read_county_documents,
+        read_documents,
+        read_legistar,
+        read_socrata_archive,
+    )
     return itertools.chain(
         *(read_legistar(p.expanduser(), args.path_map) for p in args.legistar_db),
         *(read_civicclerk(p.expanduser(), args.path_map) for p in args.civicclerk_db),
+        *(read_socrata_archive(p.expanduser()) for p in args.socrata_archive),
+        *(read_county_documents(p.expanduser()) for p in args.county_documents_db),
         *(read_documents(p.expanduser()) for p in args.documents))
 
 
 def main(argv=None):
     cli = parser()
     args = cli.parse_args(argv)
-    if args.phase in ('prepare','ingest') and not (args.legistar_db or args.civicclerk_db or args.documents):
-        cli.error('Supply at least one --legistar-db, --civicclerk-db or --documents source')
+    if args.phase in ('prepare','ingest') and not (args.legistar_db or args.civicclerk_db or args.documents or args.socrata_archive or args.county_documents_db):
+        cli.error('Supply at least one explicit archive or --documents source')
     try:
         if args.phase != 'index':
             validate_revision(args.encoder_revision)
@@ -94,9 +117,13 @@ def main(argv=None):
     records = None
     if args.phase in ('prepare', 'ingest'):
         try:
-            validate_source_paths(work, [*args.documents, *args.legistar_db, *args.civicclerk_db])
+            validate_source_paths(work, [*args.documents, *args.legistar_db, *args.civicclerk_db, *args.socrata_archive, *args.county_documents_db])
             records = list(collect(args))
             validate_source_paths(work, (r.path for r in records))
+            if len(dict(args.original_only)) != len(args.original_only):
+                raise ValueError('Duplicate original-only file ID')
+            if args.original_only:
+                validate_original_only(dict(args.original_only), _group_records(records)[0])
         except ValueError as exc:
             cli.error(str(exc))
     # Keep model downloads/acceleration caches under the private work directory.
@@ -118,6 +145,7 @@ def main(argv=None):
                 if args.phase in ('prepare','ingest'):
                     tokenizer = load_tokenizer(work, args.encoder_model, args.encoder_revision)
                     result = prepare(records, work, tokenizer, workers=args.workers,
+                                     original_only=dict(args.original_only),
                                      model_identity={'model': args.encoder_model,
                                                      'revision': args.encoder_revision})
                 if args.phase in ('encode','ingest'):

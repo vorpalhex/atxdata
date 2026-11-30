@@ -189,6 +189,9 @@ def extract_pages(path: Path) -> list[tuple[int, str]]:
     if not os.access(path, os.R_OK):
         raise PermissionError(f'Unreadable source file: {path}')
     suffix = path.suffix.lower()
+    with path.open('rb') as stream:
+        if stream.read(5) == b'%PDF-':
+            return _pdf(path)
     if suffix in {'.txt', '.md', '.csv', '.tsv', '.json', '.xml', '.html', '.htm'}:
         text = _decode(path.read_bytes())
         if suffix in {'.html', '.htm'}:
