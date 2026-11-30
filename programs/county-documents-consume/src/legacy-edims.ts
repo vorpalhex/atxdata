@@ -2,6 +2,9 @@ import type { Evidence } from "./adapters";
 export const LEGACY_EDIMS_POLICY = "published-legacy-edims-https-services-v1";
 export const LEGACY_METADATA_RUN =
   "discover-import:city-council-metadata7:" + LEGACY_EDIMS_POLICY;
+export const CONTEXT_METADATA_RUN =
+  "discover-import:city-council-metadata8:meeting-context-v1:" +
+  LEGACY_EDIMS_POLICY;
 export function legacyEndpoint(href: string): string | null {
   const m =
     /^http:\/\/(?:www|services)\.austintexas\.gov\/edims\/document\.cfm\?id=(\d+)$/.exec(

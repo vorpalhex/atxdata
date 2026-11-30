@@ -294,7 +294,12 @@ export class Session {
             ]),
           }),
       });
-      archive.guard = admitted;
+      archive.guard = (url) => {
+        admitted(url);
+        // The provider calls this only for live requests, after cache reuse.
+        // Persist the source floor without rewriting timing on offline opens.
+        archive.setSpacing(3000);
+      };
       for (const name of readdirSync(archive.root))
         if (/^state\.sqlite(?:-wal|-shm)?$/.test(name))
           chmodSync(join(archive.root, name), 0o600);

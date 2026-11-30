@@ -38,12 +38,17 @@ function shouldRetry(status: number): boolean {
 }
 
 // The timeout belongs to the whole response, not just receipt of headers.
-function timedResponse(response: Response, signal: AbortSignal, clear: () => void): Response {
+function timedResponse(
+  response: Response,
+  signal: AbortSignal,
+  clear: () => void,
+): Response {
   if (!response.body) {
     clear();
     return response;
   }
   const reader = response.body.getReader();
+  let terminal = false;
   let abort: () => void;
   function cleanup() {
     clear();
@@ -52,6 +57,8 @@ function timedResponse(response: Response, signal: AbortSignal, clear: () => voi
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       abort = () => {
+        if (terminal) return;
+        terminal = true;
         cleanup();
         controller.error(signal.reason);
         void reader.cancel(signal.reason).catch(() => {});
@@ -62,18 +69,25 @@ function timedResponse(response: Response, signal: AbortSignal, clear: () => voi
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
+        // cancel() resolves a pending read as done; it is not natural EOF.
+        if (terminal) return;
         if (done) {
+          terminal = true;
           cleanup();
           controller.close();
         } else {
           controller.enqueue(value);
         }
       } catch (error) {
+        if (terminal) return;
+        terminal = true;
         cleanup();
         controller.error(error);
       }
     },
     cancel(reason) {
+      if (terminal) return;
+      terminal = true;
       cleanup();
       return reader.cancel(reason);
     },

@@ -1,9 +1,11 @@
 import { originalStatus } from "./original-records";
+import { cityDiscoveryLinkSelected } from "./city-discovery-scope";
 import {
   legacyChoice,
   legacySelection,
   requireLegacyEvidence,
   LEGACY_METADATA_RUN,
+  CONTEXT_METADATA_RUN,
 } from "./legacy-edims";
 import {
   ORIGINAL_POLICY,
@@ -126,6 +128,8 @@ function knownReceiptSchema(receipt: {
       (receipt.schema !== 4 || receipt.identityPolicy === "scoped-title-v1")) ||
     (receipt.schema === 5 &&
       receipt.identityPolicy === "austin-fiscal-title-v1") ||
+    (receipt.schema === 10 &&
+      receipt.identityPolicy === "austin-council-title-date-role-v2") ||
     (receipt.schema === 7 &&
       receipt.identityPolicy === "austin-publication-title-date-role-v1") ||
     (receipt.schema === 6 &&
@@ -135,6 +139,8 @@ function knownReceiptSchema(receipt: {
 function sourcePolicy(
   row: Evidence,
 ): { schema: number; identityPolicy: string } | null {
+  if (row.source === "austin-council-archives")
+    return { schema: 10, identityPolicy: "austin-council-title-date-role-v2" };
   if (cityPublication(row.source))
     return {
       schema: 7,
@@ -153,7 +159,10 @@ function requireSourceReceipt(
     requireOriginalReceipt(row, receipt);
     return;
   }
-  const policy = sourcePolicy(row);
+  const policy =
+    row.source === "austin-council-archives" && receipt.schema === 7
+      ? { schema: 7, identityPolicy: "austin-publication-title-date-role-v1" }
+      : sourcePolicy(row);
   if (
     policy &&
     (receipt.schema !== policy.schema ||
@@ -416,12 +425,12 @@ export class Engine {
       source,
       url,
       html,
-      resolveLegacyEdims ? 7 : undefined,
+      resolveLegacyEdims ? 8 : undefined,
     );
     this.aggregate(source, url, rows.length);
     return this.run(
       source,
-      resolveLegacyEdims ? LEGACY_METADATA_RUN : "discover-import",
+      resolveLegacyEdims ? CONTEXT_METADATA_RUN : "discover-import",
       async (run) => {
         const artifact = await this.artifact(Buffer.from(html), "html"),
           id = crypto.randomUUID();
@@ -440,7 +449,7 @@ export class Engine {
           this.db.run("INSERT INTO snapshot_metadata VALUES(?,?,?,?,?,?)", [
             id,
             resolveLegacyEdims
-              ? 7
+              ? 8
               : cityPublication(source)
                 ? 6
                 : source === "austin-financial-publications"
@@ -515,7 +524,9 @@ export class Engine {
       throw Error("noncanonical source-linked discovery URL");
     if (rootPage(source, url)) return;
     const admitted = new Set(
-      (await this.discoveryPages(source)).map((link) => link.url),
+      (await this.discoveryPages(source))
+        .filter((link) => cityDiscoveryLinkSelected(source, link))
+        .map((link) => link.url),
     );
     this.redirectPages(source, admitted);
     if (!admitted.has(url))
@@ -588,7 +599,7 @@ export class Engine {
       )
       .get(id);
     if (
-      metadata?.adapter_schema === 7 &&
+      [7, 8].includes(metadata?.adapter_schema ?? 0) &&
       (!evidence.publishedHref || !evidence.endpointPolicy)
     )
       throw Error("missing metadata7 published endpoint policy");
@@ -607,16 +618,22 @@ export class Engine {
     headers: string | null,
   ) {
     return {
-      schema: cityPublication(row.source)
-        ? 7
-        : row.source === "austin-financial-publications"
-          ? 6
-          : 4,
-      identityPolicy: cityPublication(row.source)
-        ? "austin-publication-title-date-role-v1"
-        : row.source === "austin-financial-publications"
-          ? "austin-period-quarter-title-v2"
-          : "scoped-title-v1",
+      schema:
+        row.source === "austin-council-archives"
+          ? 10
+          : cityPublication(row.source)
+            ? 7
+            : row.source === "austin-financial-publications"
+              ? 6
+              : 4,
+      identityPolicy:
+        row.source === "austin-council-archives"
+          ? "austin-council-title-date-role-v2"
+          : cityPublication(row.source)
+            ? "austin-publication-title-date-role-v1"
+            : row.source === "austin-financial-publications"
+              ? "austin-period-quarter-title-v2"
+              : "scoped-title-v1",
       parser: "Poppler",
       quality: "text-identity-only",
       structuredInterpretation: false,
@@ -1027,7 +1044,7 @@ export class Engine {
         JSON.stringify(receiptBody(parsed.text, receipt.schema))
     )
       throw new Error("validation body receipt mismatch");
-    requireTextIdentity(parsed.text, row);
+    requireTextIdentity(parsed.text, row, receipt.schema === 10 ? 2 : 1);
   }
   private verifyLegacyReceipt(
     receipt: unknown,
@@ -1136,7 +1153,7 @@ export class Engine {
         "SELECT * FROM snapshot_metadata WHERE snapshot=?",
       )
       .get(id);
-    if (!meta || ![1, 2, 3, 4, 5, 6, 7].includes(meta.adapter_schema))
+    if (!meta || ![1, 2, 3, 4, 5, 6, 7, 8].includes(meta.adapter_schema))
       throw new Error("snapshot schema receipt missing");
     if (
       (meta.headers === null ? null : sha(meta.headers)) !== meta.headers_hash
@@ -1153,8 +1170,9 @@ export class Engine {
     )
       throw Error("source/adapter metadata version mismatch");
     if (
-      cityPublication(source) !== [6, 7].includes(meta.adapter_schema) ||
-      (meta.adapter_schema === 7 && source !== "austin-council-archives")
+      cityPublication(source) !== [6, 7, 8].includes(meta.adapter_schema) ||
+      ([7, 8].includes(meta.adapter_schema) &&
+        source !== "austin-council-archives")
     )
       throw Error("City source/adapter metadata6 mismatch");
   }
@@ -1169,15 +1187,21 @@ export class Engine {
       )
       .get(snapshot.run);
     if (
-      (meta.adapter_schema === 7) !==
-      (policyRun?.kind === LEGACY_METADATA_RUN)
+      [7, 8].includes(meta.adapter_schema) !==
+      [LEGACY_METADATA_RUN, CONTEXT_METADATA_RUN].includes(
+        policyRun?.kind ?? "",
+      )
     )
       throw Error("metadata7 endpoint-policy run/marker mismatch");
     if (
-      meta.adapter_schema === 7 &&
+      [7, 8].includes(meta.adapter_schema) &&
       (policyRun?.source !== snapshot.source || policyRun.status !== "complete")
     )
       throw Error("metadata7 current producing interpretation run mismatch");
+    if (meta.adapter_schema === 8 && policyRun?.kind !== CONTEXT_METADATA_RUN)
+      throw Error("metadata8 context producing interpretation run mismatch");
+    if (meta.adapter_schema === 7 && policyRun?.kind !== LEGACY_METADATA_RUN)
+      throw Error("metadata7 producing interpretation run mismatch");
     const expected = discover(
       snapshot.source,
       snapshot.url,

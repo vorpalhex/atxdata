@@ -74,6 +74,23 @@ test("shipped Commander operational path acquires native HTTP bytes then zero-wi
       wholeAsset: false,
     });
     const count = s.f.calls.length;
+    const timing = new Database(join(root, "transport", "state.sqlite"), {
+      readonly: true,
+    });
+    try {
+      const events = timing
+        .query<{ phase: string; clock_ms: number }, []>(
+          "SELECT phase,clock_ms FROM timing_events WHERE phase IN ('dispatch','complete') ORDER BY rowid",
+        )
+        .all();
+      expect(events.length).toBe(count * 2);
+      for (let i = 2; i < events.length; i += 2)
+        expect(
+          events[i]!.clock_ms - events[i - 1]!.clock_ms,
+        ).toBeGreaterThanOrEqual(3000);
+    } finally {
+      timing.close();
+    }
     expect(count).toBeGreaterThan(5);
     expect(
       s.f.calls.every(

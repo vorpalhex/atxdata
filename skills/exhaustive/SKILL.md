@@ -22,6 +22,8 @@ Use this skill when the job is not "look around" but "cover the whole bounded do
 
 Before opening files in detail, write down what counts as in scope and out of scope. The search space must be finite, enumerable, and reproducible.
 
+The `TMP` prefix in the examples is a non-resolving placeholder for an operator-selected scratch directory; substitute it before running a command.
+
 ```bash
 # Source-code example: enumerate all tracked project files.
 git ls-files > TMP/all-files.txt
