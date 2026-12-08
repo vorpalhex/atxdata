@@ -7,9 +7,10 @@ import httpx
 import numpy as np
 from .corpus import digest, file_hash, write_json
 from .encoding import QUERY_MODEL
+from .kinds import canonical_kind, inspect_kind_projection
 
 STATE = 'atxq_ingest_state'
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def quote(value):
@@ -82,15 +83,18 @@ def index_corpus(work_dir, url, *, table='atx_documents', query_model=QUERY_MODE
     vectors_meta = json.loads((work_dir / 'vectors.json').read_text())
     if manifest['status'] != 'prepared' or vectors_meta['input_id'] != manifest['input_id']:
         raise ValueError('Prepared corpus/vector snapshot mismatch')
-    if file_hash(work_dir / 'corpus.jsonl') != manifest['corpus_sha256'] or file_hash(work_dir / 'vectors.npy') != vectors_meta['vector_sha256']:
+    corpus_sha256, kind_projection = inspect_kind_projection(work_dir / 'corpus.jsonl')
+    if corpus_sha256 != manifest['corpus_sha256'] or file_hash(work_dir / 'vectors.npy') != vectors_meta['vector_sha256']:
         raise ValueError('Corpus/vector content hash mismatch')
     vectors = np.load(work_dir / 'vectors.npy', mmap_mode='r')
     count = manifest['counts']['chunks']
     if vectors.shape != (count, vectors_meta['dimensions']) or batch_size < 1:
         raise ValueError('Invalid vector shape or batch size')
-    snapshot = f'atxq_{table}_' + digest([SCHEMA_VERSION, manifest['input_id'], vectors_meta, query_model])[:16]
+    snapshot = f'atxq_{table}_' + digest([SCHEMA_VERSION, manifest['input_id'], corpus_sha256,
+                                      kind_projection, vectors_meta, query_model])[:16]
     state_id = int(digest(snapshot)[:15], 16) + 1
     identity = {'schema_version': SCHEMA_VERSION, 'input_id': manifest['input_id'],
+                'corpus_sha256': corpus_sha256, 'kind_projection': kind_projection,
                 'vectors_sha256': vectors_meta['vector_sha256'], 'rows': count,
                 'query_model': query_model, 'snapshot': snapshot}
     with Manticore(url) as client:
@@ -109,7 +113,7 @@ def index_corpus(work_dir, url, *, table='atx_documents', query_model=QUERY_MODE
         if not ready:
             client.replace(STATE, state_id, {'snapshot': snapshot, 'details': {**identity, 'status': 'building'}})
             client.sql(f"CREATE TABLE IF NOT EXISTS {snapshot} (title text, body text, document_id string, "
-                       "source_url string, kind string, meeting_dates multi, page uint, chunk_index uint, "
+                       "source_url string, kind string, source_kind string, meeting_dates multi, page uint, chunk_index uint, "
                        f"provenance json, embedding float_vector knn_type='hnsw' hnsw_similarity='cosine' "
                        f"hnsw_m='16' hnsw_ef_construction='200' model_name={quote(query_model)} "
                        "from='body' max_input_tokens='256') rt_mem_limit='256M' morphology='stem_en'")
@@ -121,6 +125,8 @@ def index_corpus(work_dir, url, *, table='atx_documents', query_model=QUERY_MODE
                     operations = []
                     for i, row in enumerate(batch):
                         row_id = row.pop('id')
+                        row['source_kind'] = row['kind']
+                        row['kind'] = canonical_kind(row['source_kind'])
                         row['embedding'] = vectors[offset+i].tolist()
                         operations.append({'replace': {'index': snapshot, 'id': row_id, 'doc': row}})
                     client.bulk(operations)

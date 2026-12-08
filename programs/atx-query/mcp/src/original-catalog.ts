@@ -16,7 +16,8 @@ const columns = {
   corpus_originals: ["corpus:TEXT:1", "sha256:TEXT:2"],
 };
 function checkColumns(db: Database, table: keyof typeof columns) {
-  const rows = db.query(`PRAGMA table_info(${table})`).all() as {
+  // table_info hides generated columns, which must not evade the schema signature.
+  const rows = db.query(`PRAGMA table_xinfo(${table})`).all() as {
     name: string;
     type: string;
     pk: number;
@@ -25,7 +26,7 @@ function checkColumns(db: Database, table: keyof typeof columns) {
   if (JSON.stringify(signature) !== JSON.stringify(columns[table]))
     throw new Error();
 }
-function checkSchema(db: Database) {
+export function validateOriginalCatalogSchema(db: Database) {
   const version = db.query("PRAGMA user_version").get() as {
     user_version: number;
   };
@@ -63,7 +64,7 @@ export function lookupOriginal(
     // SQLite calls are synchronous on Bun's event loop. Never wait on a writer:
     // a contended lookup fails closed; the client can retry after publication.
     db.exec("PRAGMA busy_timeout=0; PRAGMA query_only=ON;");
-    checkSchema(db);
+    validateOriginalCatalogSchema(db);
     const raw = db
       .query(
         "SELECT o.* FROM originals o JOIN corpus_originals c ON c.sha256=o.sha256 WHERE c.corpus=? AND o.sha256=?",

@@ -38,6 +38,64 @@ aggregates. These are counters only, with no URLs, object keys, hashes, paths,
 credentials or session IDs. No public statistics endpoint is added. With the
 feature disabled, the existing statistics shape is unchanged.
 
+## Synthetic-row capture projection
+
+`get_original_document(metadata:...)` deliberately still returns `no_original`:
+metadata hashes are not hashes of files. With originals enabled, bounded search
+results and context chunks can include optional `capture_originals` (at most four
+locators, sorted by `source_key`). Each locator contains only
+`original_document_id`, `source_key`, `source_row_id`, `asset`, and `snapshot`.
+Download the SHA256 capture ID using `get_original_document` with the **same
+corpus**, then find the exact Socrata `:id` equal to `source_row_id` in the
+unchanged capture. This does not create/export a per-row original or claim the
+capture is a PDF. Missing mappings are not evidence no upstream capture exists.
+
+The existing v1 originals catalog supports an optional additive table:
+`capture_projections(corpus TEXT NOT NULL, derived_document_id TEXT NOT NULL,
+source_key TEXT NOT NULL, original_document_id TEXT NOT NULL, source_row_id TEXT
+NOT NULL, asset TEXT NOT NULL, snapshot TEXT NOT NULL,
+PRIMARY KEY(corpus,derived_document_id,source_key))`. Existing originals and
+membership schema/version remain unchanged; no ingestion/index schema changes.
+An old catalog without this table retains existing responses. Mapping lookup
+uses a fresh read-only handle, zero busy timeout, the indexed corpus+document
+prefix, and LIMIT 5 to reject rather than truncate more than four locators.
+Only the returned page is enriched (25 search results / 10 context chunks),
+within the existing 128 KiB output cap and admission/session lifecycle. No new
+tool, network fetch, or original-link issuance is performed by projection.
+Every mapped capture must pass the existing verified-original validation and
+`corpus_originals` membership check in the selected public corpus. Malformed
+schema/IDs/locators, missing capture membership, wrong buckets and locks fail
+closed as sanitized `original_unavailable`; no partial mapping is returned.
+
+After publishing the unchanged captures, an operator can import the frozen
+`derived-originals.jsonl` using the existing reader configuration (including
+`MCP_ORIGINALS_ENABLED=1` and public aliases):
+
+```sh
+bun programs/atx-query/mcp/scripts/import-capture-projections.ts archive /operator/runtime/derived-originals.jsonl
+```
+
+This is an explicit **offline writer**: stop the originals publisher first and
+use a writable catalog copy/mount, never the runtime read-only mount. The writable
+open is explicitly noncreating: a missing catalog is rejected and remains absent.
+Before creating the optional projection table or replacing mappings, the importer
+validates the existing v1 originals schema, DELETE journal, and any projection
+table's exact ordered column/primary-key signature on the locked writer connection.
+Views and incompatible schemas are rejected even for empty input, leaving prior
+mappings unchanged. It replaces only the requested corpus's mappings in one
+transaction, validates IDs and exact Socrata locator composition, requires already
+verified/published capture membership, and rolls back on duplicate/invalid/oversized
+records or excessive locators. Reimporting identical input is idempotent; an empty
+input on a valid catalog explicitly clears only that corpus's mappings (creating
+the optional projection table if absent). Reads are sequential 8 KiB buffers with 16 KiB
+per-line bounds and at most 10,000 unique captures per import. It does not read,
+hash, rewrite or upload original bytes, grant new original memberships, or change
+SHA verification. Prepared mappings are trusted operator provenance, not derived
+from IDs supplied by a public client. The command prints only a count or a generic
+error, never source paths, credentials, signed URLs or provider diagnostics.
+Publication/import and provider acceptance remain operator/parent rollout gates;
+this feature does not imply that real mappings were imported or deployed.
+
 ## Publisher and manifest
 
 The Python publisher uses stdlib sqlite3 and exact-pinned boto3. This repository

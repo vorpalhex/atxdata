@@ -186,6 +186,62 @@ can also retain index memory; repeated updates are not a promise of a fixed 1 Gi
 footprint while every old snapshot is kept. Inspect `SHOW CREATE TABLE atx_documents`
 and take backups before manually retiring old physical tables.
 
+## Canonical kind filters (index schema v2)
+
+Prepared `corpus.jsonl` retains native source roles, including capitalized county
+roles. `index` alone projects the top-level role to the public filter grammar
+`[a-z][a-z0-9_-]{0,63}`: lowercase the role and replace each run of ASCII spaces
+with one hyphen. Existing underscores and hyphens remain literal. This is
+projection version **1**, not a source-family allowlist or a semantic reclassification.
+Unsupported/empty/non-string roles fail preflight before opening a backend writer;
+no family or row is silently dropped. Leading/trailing spaces and other whitespace
+are not trimmed or guessed away.
+
+| Native top-level kind | Indexed `kind` filter |
+| --- | --- |
+| `Agenda`, `agenda` | `agenda` |
+| `Agenda Packet` | `agenda-packet` |
+| `Minutes`, `minutes` | `minutes` |
+| `Transcript` | `transcript` |
+| `matter_attachment` | `matter_attachment` |
+| `meeting`, `meeting-item` | unchanged |
+| `spending`, `contract`, `purchase-order`, `vote` | unchanged |
+
+In particular, an agenda packet is **not** silently reclassified as `backup`,
+and an attachment keeps its native `matter_attachment` category. Indexed
+`source_kind` preserves the exact native top-level role; `provenance` retains
+every native reference and its role unchanged. The single-valued filter applies
+to the selected top-level role, as before; it does not assert that every duplicate
+reference has that role or provide an any-reference role filter. Chunk IDs,
+document IDs, source URLs, dates, text and row-to-original links are unchanged.
+Financial dates still have their source-specific meanings described above, not
+Council meeting semantics.
+
+`indexed.json` and the owned snapshot's state `details` expose `kind_projection`:
+`version`, `native_to_filter`, `native_chunk_counts`, and `filter_chunk_counts`.
+These are **chunk counts**, not document or reference counts. The inventory is
+computed in one bounded-memory preflight scan while hashing the exact corpus
+bytes. Snapshot identity binds the projection metadata/version, schema version,
+prepared `input_id`, `corpus_sha256`, vector identity and query model. A schema-v1
+snapshot is never reused as schema v2 merely because the prepared input is the same.
+
+No preparation rebuild or re-encoding is needed for this index-only change:
+reuse the verified prepared corpus and compatible verified vectors without
+rewriting their bytes or metadata. Encoding consumes unchanged bodies and has no
+kind projection. A new full `index` build is required to obtain the projected
+fields; existing live tables are not migrated in place. Build and validate a
+candidate alias under the deployment gates before promoting it; retain the old
+snapshot for rollback.
+
+MCP configuration/discovery remains a separate deployment responsibility. Set
+`MCP_PUBLIC_KINDS` from the actual `filter_chunk_counts` keys, including county,
+attachment and financial kinds; the default `agenda,minutes,backup,transcript`
+does not describe the mixed corpus. Native spellings such as `Agenda Packet`
+cannot be supplied to the lowercase public filter grammar. This Python change
+does not modify MCP result projection or expose `source_kind` automatically;
+clients needing native roles must use preserved provenance until that frontend
+projection is explicitly implemented.
+
 ## Runtime artifacts and failures
 
 ### Explicit original-only exception

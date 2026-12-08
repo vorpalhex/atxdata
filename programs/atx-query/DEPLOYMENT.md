@@ -12,6 +12,20 @@ Read with [ingestion](INGESTION.md), [originals](ORIGINALS.md),
 [baseline Compose](compose.yaml). These describe implementation, not evidence
 that the full release corpus or production infrastructure has passed acceptance.
 
+## Initial cloud placement decision
+
+The operator selected one DigitalOcean Basic Regular `s-2vcpu-4gb` node:
+4 GiB RAM, 2 shared vCPUs, 80 GiB disk, $24/month, reusing the existing Spaces
+subscription. Single-node downtime is accepted; scale up only if measurements
+justify it. Do not silently provision the previously recommended 8 GiB node.
+
+[Operator TODO](TODO.md) contains only required operator decisions/access.
+[Launch runbook](deployment/LAUNCH.md) links the candidate production Compose
+profile and the homelab repository's existing Ansible/age custody conventions.
+Profile normalization and Ansible syntax checks are not full-corpus capacity or
+public-launch acceptance. Provisioning/public exposure still require explicit
+rollout authorization; existing services and the no-push restriction remain intact.
+
 ## Settled scope and ownership
 
 - Publication approval is **YES for anything gathered**, including Austin spending,
@@ -349,6 +363,14 @@ headers, bodies and read timeouts; preserve native client POST/DELETE behavior.
 anonymous initialize/discovery/invocation through Caddy, origin/host negative
 controls, private-backend non-exposure, disconnect/deadline tests and internal
 health checks. Parser success or loopback HTTP alone is not TLS deployment proof.
+Also execute the [post-quantum verification gate](deployment/LAUNCH.md#tls--post-quantum-verification-gate--not-yet-verified)
+for every release HTTPS endpoint, including Spaces and original-download hosts.
+Record certificate-chain authentication algorithms independently from negotiated
+hybrid key exchange. The operator explicitly approved RSA-4096 controlled leaves
+and X25519+ML-KEM where supported, with provider-controlled certificate/chain
+exceptions audited and reported before public exposure. This supersedes the
+blanket all-certificates-PQ/no-256-bit-ECC blocker for that approved policy; do not
+mislabel classical authentication as PQ or claim untested negotiation passed.
 
 ## D. Capacity, egress, observability and recovery
 

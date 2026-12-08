@@ -1,5 +1,10 @@
 import { z } from "zod";
+import { captureOriginals } from "./capture-projection";
 import { SearchError } from "./admission";
+import {
+  dateFilterDescription,
+  dateProjectionDescription,
+} from "./date-semantics";
 import {
   diversify,
   fuse,
@@ -34,8 +39,8 @@ export const inputSchema = z
       .optional(),
     limit: z.number().int().min(1).max(25).default(10),
     kind: z.string().min(1).max(64).optional(),
-    date_from: date.optional(),
-    date_to: date.optional(),
+    date_from: date.describe(dateFilterDescription).optional(),
+    date_to: date.describe(dateFilterDescription).optional(),
   })
   .refine((q) => !q.date_from || !q.date_to || q.date_from <= q.date_to);
 export type SearchInput = z.infer<typeof inputSchema>;
@@ -97,13 +102,17 @@ export function buildQuery(
 const resultSchema = z.object({
   chunk_id: z.string().max(32),
   document_id: z.string().max(256),
+  capture_originals: captureOriginals,
   title: z.string().max(512),
   source_url: z.string().max(2048).nullable(),
   page: z.number().int().nonnegative(),
   chunk_index: z.number().int().nonnegative(),
   snippet: z.string().max(1200),
   kind: z.string().max(64),
-  meeting_dates: z.array(z.number().int()).max(64),
+  meeting_dates: z
+    .array(z.number().int())
+    .max(64)
+    .describe(dateProjectionDescription),
   score: z.number().finite(),
 });
 export const outputSchema = z.object({

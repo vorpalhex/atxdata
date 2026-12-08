@@ -3,6 +3,8 @@
 # in public clients. Trust the local test CA explicitly when testing HTTPS.
 {
 	admin off
+	# Operator-selected classical leaf key; hybrid key exchange is independent.
+	key_type rsa4096
 }
 
 {$MCP_PUBLIC_ADDRESS:localhost} {

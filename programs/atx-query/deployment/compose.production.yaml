@@ -1,0 +1,47 @@
+# Apply after ../compose.yaml. This file prepares exposure; do not run up before
+# full-corpus, Spaces, credential and live-launch acceptance in DEPLOYMENT.md.
+services:
+  manticore:
+    cpus: "2"
+    mem_limit: 2816m
+    memswap_limit: 2816m
+    volumes:
+      - type: bind
+        source: ./deployment/manticore.production.conf
+        target: /etc/atx-query/manticore.conf
+        read_only: true
+        bind:
+          create_host_path: false
+  mcp:
+    cpus: "0.5"
+    mem_limit: 256m
+    image: "${ATX_MCP_IMAGE:?Set an independently verified linux/amd64 image digest}"
+    build: !reset null
+    memswap_limit: 256m
+    env_file:
+      - path: "${ATX_RUNTIME_ENV:?Set the private runtime-reader env file path}"
+        required: true
+    environment:
+      MCP_PUBLIC_ALIASES: archive=legistar_documents
+      # Allowed kind filters, not a claim of normalized County labels; see runbook.
+      MCP_PUBLIC_KINDS: agenda,agenda-packet,contract,matter_attachment,meeting,meeting-item,minutes,purchase-order,spending,transcript,vote
+      MCP_ALLOWED_HOSTS: "127.0.0.1,localhost,${MCP_PUBLIC_ADDRESS:?Set the public hostname without a scheme}"
+      MCP_ALLOWED_ORIGINS: "https://${MCP_PUBLIC_ADDRESS:?Set the public hostname without a scheme}"
+      MCP_ORIGINALS_ENABLED: "1"
+      MCP_ORIGINALS_CATALOG: /catalog/originals.sqlite
+      MCP_SESSION_RATE_LIMIT: "200"
+      MCP_GLOBAL_RATE_LIMIT: "800"
+      MCP_ORIGINALS_SESSION_LIMIT: "20"
+      MCP_ORIGINALS_GLOBAL_LIMIT: "80"
+    volumes:
+      - type: bind
+        source: "${ATX_CATALOG_DIR:?Set the directory containing the published readonly catalog}"
+        target: /catalog
+        read_only: true
+        bind:
+          create_host_path: false
+  caddy:
+    memswap_limit: 128m
+    ports: !override
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"

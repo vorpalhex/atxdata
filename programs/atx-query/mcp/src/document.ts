@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { captureOriginals } from "./capture-projection";
 import { SearchError } from "./admission";
+import { dateProjectionDescription } from "./date-semantics";
 import {
   backendEnvelope,
   citation,
@@ -24,12 +26,16 @@ export const documentOutput = z.object({
       z.object({
         chunk_id: z.string().max(32),
         document_id: z.string().max(256),
+        capture_originals: captureOriginals,
         title: z.string().max(512),
         source_url: z.string().max(2048).nullable(),
         page: z.number().int().nonnegative(),
         chunk_index: chunkIndex,
         kind: z.string().max(64),
-        meeting_dates: z.array(z.number().int()).max(64),
+        meeting_dates: z
+          .array(z.number().int())
+          .max(64)
+          .describe(dateProjectionDescription),
         text: z.string().max(8192),
         text_truncated: z.boolean(),
       }),

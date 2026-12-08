@@ -1,4 +1,5 @@
 import { Admission, SearchError } from "./admission";
+import { projectCaptures } from "./capture-projection";
 import {
   boundedJson,
   inputSchema,
@@ -55,7 +56,15 @@ export class SearchService {
                 )
               : { candidates: [], mva_filter_warning: false },
           );
-        return projectSearch(legs, q, plan.lexical_terms_empty);
+        const result = projectSearch(legs, q, plan.lexical_terms_empty);
+        return {
+          ...result,
+          results: projectCaptures(
+            result.results,
+            this.c.originals,
+            q.corpus ?? Object.keys(this.c.aliases)[0]!,
+          ),
+        };
       },
       () => this.modes[q.mode]++,
     );
@@ -63,9 +72,17 @@ export class SearchService {
   async readDocument(raw: unknown, id: string, signal: AbortSignal) {
     const q = this.validate(documentInput, raw);
     const body = buildDocumentQuery(q, this.c.aliases);
-    return this.execute(id, signal, 1, async (read) =>
-      projectDocument(await read(body), q),
-    );
+    return this.execute(id, signal, 1, async (read) => {
+      const result = projectDocument(await read(body), q);
+      return {
+        ...result,
+        chunks: projectCaptures(
+          result.chunks,
+          this.c.originals,
+          q.corpus ?? Object.keys(this.c.aliases)[0]!,
+        ),
+      };
+    });
   }
   private async readBackend(
     body: unknown,
