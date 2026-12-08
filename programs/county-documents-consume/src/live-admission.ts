@@ -36,7 +36,8 @@ function current(rows: Selected[]): void {
         cityPublication(row.source) &&
         !(
           row.adapterSchema === 6 ||
-          (row.adapterSchema === 7 && row.source === "austin-council-archives")
+          ([7, 8].includes(row.adapterSchema) &&
+            row.source === "austin-council-archives")
         ),
     )
   )
@@ -72,7 +73,8 @@ function imported(db: Database, id: string): void {
     cityPublication(row.source) &&
     !(
       row.adapter_schema === 6 ||
-      (row.adapter_schema === 7 && row.source === "austin-council-archives")
+      ([7, 8].includes(row.adapter_schema) &&
+        row.source === "austin-council-archives")
     )
   )
     throw Error("City import requires metadata6");

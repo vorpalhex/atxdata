@@ -94,9 +94,9 @@ export type Evidence = {
   publisher?: "City of Austin";
   cityIdentity?: {
     profile: string;
-    dateOrigin: { kind: "label"; original: string } | null;
+    dateOrigin: { kind: "label" | "meeting-context"; original: string } | null;
     roleOrigin: { kind: "label"; original: string };
-    yearOrigin: { kind: "label"; original: string } | null;
+    yearOrigin: { kind: "label" | "meeting-context"; original: string } | null;
   };
   fiscalPeriod?: FiscalPeriod | null;
   quarter?: Quarter | null;
@@ -451,7 +451,7 @@ function parseCandidate(
     row = baseEvidence(
       source,
       pageUrl,
-      schema === 7
+      [7, 8].includes(schema)
         ? (legacyEndpoint(candidate.href) ?? candidate.href)
         : candidate.href,
       candidate.label,
@@ -471,7 +471,7 @@ function parseCandidate(
     /^Title\s+30\b/i.test(row.label)
   )
     return { ...row, role: "title-30" };
-  if (schema === 7)
+  if ([7, 8].includes(schema))
     row = {
       ...row,
       href: candidate.href,
@@ -483,7 +483,11 @@ function parseCandidate(
         legacyResolved: legacyEndpoint(candidate.href) !== null,
       },
     };
-  return adaptedEvidence(source, schema, adapters[source](row));
+  return adaptedEvidence(
+    source,
+    schema,
+    schema === 8 ? cityEvidence(row, true) : adapters[source](row),
+  );
 }
 function adaptedEvidence(
   source: Source,
@@ -502,7 +506,10 @@ function requireAdapterPage(
 ): void {
   if (
     cityPublication(source) &&
-    !(schema === 6 || (schema === 7 && source === "austin-council-archives"))
+    !(
+      schema === 6 ||
+      ([7, 8].includes(schema) && source === "austin-council-archives")
+    )
   )
     throw Error("City publications require adapter metadata6");
   if (source === "austin-financial-publications" && ![4, 5].includes(schema))
@@ -531,7 +538,7 @@ export function discover(
     html,
     source === "austin-financial-publications" || cityPublication(source),
     cityPublication(source),
-    schema === 7,
+    [7, 8].includes(schema),
   )
     .map((candidate) => parseCandidate(source, page, candidate, schema))
     .filter((row): row is Evidence => row !== null);

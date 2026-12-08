@@ -1,0 +1,125 @@
+name: atx-query
+
+services:
+  manticore:
+    # Manticore 29.9.0; immutable multi-architecture manifest (ARM64 and AMD64).
+    image: manticoresearch/manticore@sha256:461b419739a2bbbffb4be0b32db26c41d7b435bf7fd1fce95b414ca5ccbb3775
+    command: ["searchd", "--config", "/etc/atx-query/manticore.conf", "--nodetach"]
+    restart: unless-stopped
+    cpus: "${MANTICORE_CPUS:-1}"
+    mem_limit: "${MANTICORE_MEMORY:-1g}"
+    # Docker's combined RAM+swap limit equals RAM: no additional swap.
+    memswap_limit: "${MANTICORE_MEMORY:-1g}"
+    stop_grace_period: 1m
+    ports:
+      - "127.0.0.1:${MANTICORE_HTTP_PORT:-9308}:9308"
+    volumes:
+      - manticore-data:/var/lib/manticore
+      # Outside /etc/manticoresearch: the image entrypoint chowns that tree.
+      - type: bind
+        source: ./manticore/manticore.conf
+        target: /etc/atx-query/manticore.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./manticore/healthcheck.sh
+        target: /etc/atx-query/healthcheck.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "bash", "/etc/atx-query/healthcheck.sh"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  mcp:
+    profiles: [mcp, https]
+    build:
+      context: ./mcp
+    restart: unless-stopped
+    # One admission authority. Do not scale or overlap replicas.
+    deploy:
+      replicas: 1
+    cpus: "${MCP_CPUS:-0.5}"
+    mem_limit: "${MCP_MEMORY:-256m}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 15s
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "3000"
+      MANTICORE_URL: http://manticore:9308
+
+      # Explicit public-corpus selection; no implicit publication of private data.
+      MCP_PUBLIC_ALIASES: "${MCP_PUBLIC_ALIASES:-}"
+      MCP_PUBLIC_KINDS: "${MCP_PUBLIC_KINDS:-agenda,minutes,backup,transcript}"
+      MCP_SESSION_RATE_LIMIT: "${MCP_SESSION_RATE_LIMIT:-200}"
+      MCP_GLOBAL_RATE_LIMIT: "${MCP_GLOBAL_RATE_LIMIT:-800}"
+      MCP_ALLOWED_HOSTS: "${MCP_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      MCP_ALLOWED_ORIGINS: "${MCP_ALLOWED_ORIGINS:-}"
+
+    ports:
+      - "127.0.0.1:${MCP_HTTP_PORT:-9309}:3000"
+    depends_on:
+      manticore:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    profiles: [https]
+    # Caddy 2.11.9, verified multi-architecture manifest.
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    cpus: "0.25"
+    mem_limit: 128m
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      MCP_PUBLIC_ADDRESS: "${MCP_PUBLIC_ADDRESS:-localhost}"
+    ports:
+      # Deployment overrides own public bindings, hostnames and certificate custody.
+      - "127.0.0.1:${CADDY_HTTP_PORT:-8080}:80"
+      - "127.0.0.1:${CADDY_HTTPS_PORT:-8443}:443"
+    volumes:
+      - type: bind
+        source: ./caddy/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      mcp:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  manticore-data:
+  caddy-data:
+  caddy-config:

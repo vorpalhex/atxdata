@@ -54,9 +54,22 @@ function selectedFiles(event: CivicEvent, options: BudgetedOptions) {
   return files;
 }
 function boundPage(target: URL, original: URL) {
-  for (const key of ["$filter", "$top", "$count"]) {
+  const top =
+    target.searchParams.get("$top") ?? original.searchParams.get("$top")!;
+  if (
+    !/^[1-9]\d*$/.test(top) ||
+    !Number.isSafeInteger(Number(top)) ||
+    Number(top) > Number(original.searchParams.get("$top"))
+  )
+    throw new Error("changed pagination bounds");
+  target.searchParams.set("$top", top);
+  for (const key of ["$filter", "$count"]) {
     const expected = original.searchParams.get(key)!;
-    if (target.searchParams.has(key) && target.searchParams.get(key) !== expected) throw new Error("changed pagination bounds");
+    if (
+      target.searchParams.has(key) &&
+      target.searchParams.get(key) !== expected
+    )
+      throw new Error("changed pagination bounds");
     target.searchParams.set(key, expected);
   }
   target.searchParams.sort();
@@ -90,9 +103,9 @@ function pageCount(page: Record<string, unknown>, previous?: number): number | u
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || (previous !== undefined && value !== previous)) throw new Error("invalid event count");
   return value;
 }
-function appendEvents(events: CivicEvent[], page: Record<string, unknown>, from: string, to: string, ids: Set<number>) {
+function appendEvents(events: CivicEvent[], page: Record<string, unknown>, from: string, to: string, ids: Set<number>, top: number) {
   if (!Array.isArray(page.value)) throw new Error("invalid event page");
-  if (page.value.length > 25) throw new Error("event page ceiling exceeded");
+  if (page.value.length > top) throw new Error("event page ceiling exceeded");
   for (const event of page.value.map(normalizeEvent)) {
     if (event.eventDate.slice(0, 10) < from || event.eventDate.slice(0, 10) > to || ids.has(event.id)) throw new Error("duplicate or out-of-range event");
     ids.add(event.id); events.push(event);
@@ -300,7 +313,7 @@ export class CivicClerkClient {
       state.visited.add(target.href);
       const page=object(await this.http.getJson(target.href));
       state.count=pageCount(page,state.count);
-      appendEvents(events,page,from,to,state.ids);
+      appendEvents(events,page,from,to,state.ids,Number(target.searchParams.get("$top")));
       state.next=this.checkedNext(page,target,url,state.visited);
       checkTotal(state);
     }

@@ -6,21 +6,38 @@ export function cityPublication(source: string): boolean {
     source === "austin-election-publications"
   );
 }
+/** The publisher's route date is evidence, never a URL-generation template. */
+export function councilMeetingDate(pathname: string): string | null {
+  const match =
+    /^\/council\/(\d{4})\/(\d{4})(\d{2})(\d{2})-(?:reg|spec|wrk)$/.exec(
+      pathname,
+    );
+  if (!match || match[1] !== match[2]) return null;
+  const date = `${match[2]}-${match[3]}-${match[4]}`;
+  const parsed = new Date(date + "T00:00:00Z");
+  return Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === date
+    ? date
+    : null;
+}
+function councilPage(pathname: string): boolean {
+  return (
+    /^\/council\/archive\/(?:city_council_meeting_archives|\d{4}_council_index)$/.test(
+      pathname,
+    ) ||
+    /^\/council\/\d{4}\/\d{4}_master_index$/.test(pathname) ||
+    councilMeetingDate(pathname) !== null ||
+    /^\/(?:content|council)\/archive-council-meetings-held-\d{4}$/.test(
+      pathname,
+    ) ||
+    /^\/council\/council(?:_committee_info_center|-corporations)$/.test(
+      pathname,
+    )
+  );
+}
 export function cityPage(source: string, url: URL): boolean {
   if (url.origin !== "https://www.austintexas.gov" || url.search) return false;
-  if (source === "austin-council-archives")
-    return (
-      /^\/council\/archive\/(?:city_council_meeting_archives|\d{4}_council_index)$/.test(
-        url.pathname,
-      ) ||
-      /^\/council\/\d{4}\/\d{4}_master_index$/.test(url.pathname) ||
-      /^\/(?:content|council)\/archive-council-meetings-held-\d{4}$/.test(
-        url.pathname,
-      ) ||
-      /^\/council\/council(?:_committee_info_center|-corporations)$/.test(
-        url.pathname,
-      )
-    );
+  if (source === "austin-council-archives") return councilPage(url.pathname);
   return (
     url.pathname === "/clerk/programs/elections" ||
     /^\/clerk\/[a-z]+-\d{4}-election$/.test(url.pathname) ||
@@ -43,9 +60,10 @@ const MONTHS = [
 ];
 export function cityDate(
   text: string,
+  compactComma = false,
 ): { date: string; original: string } | null {
   const m = new RegExp(
-    `\\b(${MONTHS.join("|")})\\s+(\\d{1,2}),?\\s+(\\d{4})\\b`,
+    `\\b(${MONTHS.join("|")})\\s+(\\d{1,2})${compactComma ? "(?:,\\s*|\\s+)" : ",?\\s+"}(\\d{4})\\b`,
     "i",
   ).exec(text);
   if (!m) return null;
@@ -81,11 +99,45 @@ function labelYear(
 ): string | null {
   return date?.date.slice(0, 4) ?? /\b(\d{4})\b/.exec(label)?.[1] ?? null;
 }
-export function cityEvidence(row: Evidence): Evidence | null {
+function meetingContext(row: Evidence): ReturnType<typeof cityDate> {
+  const url = new URL(row.pageUrl);
+  if (!cityPage(row.source, url) || url.hash || url.username || url.password)
+    return null;
+  const route = councilMeetingDate(url.pathname);
+  if (
+    !route ||
+    !row.headings.some((h) => /^Approved Meeting Minutes$/i.test(h.trim()))
+  )
+    return null;
+  const dated = row.headings
+    .filter((h) => /\bAustin City Council\b/i.test(h))
+    .map((text) => cityDate(text));
+  const date = dated.find((d) => d !== null);
+  if (!date || date.date !== route) return null;
+  for (const text of [...row.headings, row.label]) {
+    const dates =
+      text.match(
+        new RegExp(
+          `\\b(?:${MONTHS.join("|")})\\s+\\d{1,2},?\\s+\\d{4}\\b`,
+          "gi",
+        ),
+      ) ?? [];
+    if (
+      dates.some((d) => cityDate(d)?.date !== route) ||
+      (text.match(/\b\d{4}\b/g) ?? []).some((y) => y !== route.slice(0, 4))
+    )
+      return null;
+  }
+  return date;
+}
+export function cityEvidence(row: Evidence, context = false): Evidence | null {
   const role = cityRole(row);
   if (!role) return null;
-  const date = cityDate(row.label);
-  const year = labelYear(row.label, date);
+  const contextual = context && role === "minutes";
+  const date = contextual ? meetingContext(row) : cityDate(row.label);
+  if (contextual && !date) return null;
+  const origin = contextual ? ("meeting-context" as const) : ("label" as const);
+  const year = contextual ? date!.date.slice(0, 4) : labelYear(row.label, date);
   return {
     ...row,
     publisher: "City of Austin",
@@ -97,9 +149,9 @@ export function cityEvidence(row: Evidence): Evidence | null {
     role,
     cityIdentity: {
       profile: row.source,
-      dateOrigin: date ? { kind: "label", original: date.original } : null,
+      dateOrigin: date ? { kind: origin, original: date.original } : null,
       roleOrigin: { kind: "label", original: row.label },
-      yearOrigin: year ? { kind: "label", original: year } : null,
+      yearOrigin: year ? { kind: origin, original: year } : null,
     },
   };
 }
@@ -119,7 +171,11 @@ export function requireCityEvidence(row: Evidence): void {
   if (!checks.every(Boolean))
     throw Error("City publication metadata6 identity unresolved");
 }
-export function requireCityBody(text: string, row: Evidence): void {
+export function requireCityBody(
+  text: string,
+  row: Evidence,
+  grammar: 1 | 2 = 2,
+): void {
   requireCityEvidence(row);
   const title = text.slice(0, 512).replace(/\s+/g, " ").trim();
   const roles: Record<string, RegExp> = {
@@ -129,10 +185,25 @@ export function requireCityBody(text: string, row: Evidence): void {
     "official-returns": /\bofficial (?:returns|results)\b/i,
     "sample-ballot": /\bsample ballot\b/i,
   };
+  // V2 admits a finite leading minutes running-title/date/page/issuer block.
+  // It does not search prose for an incidental publisher or repair OCR glyphs.
+  const councilTitle =
+    grammar === 2 &&
+    row.source === "austin-council-archives" &&
+    /^(?:AUSTIN CITY COUNCIL\b|REGULAR COUNCIL MINUTES (?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2},\s*\d{4} \d{1,3} AUSTIN CITY COUNCIL\b)/i.test(
+      title,
+    );
+  const councilRole =
+    councilTitle &&
+    /^(?:REGULAR COUNCIL MINUTES\b|AUSTIN CITY COUNCIL (?:REGULAR (?:MEETING )?)?MINUTES\b)/i.test(
+      title,
+    ) &&
+    ["minutes", "meeting-record"].includes(row.role);
   if (
-    !/^City of Austin\b/i.test(title) ||
-    !roles[row.role]?.test(title) ||
-    cityDate(title)?.date !== row.date
+    !(/^City of Austin\b/i.test(title) || councilTitle) ||
+    !(councilTitle ? councilRole : roles[row.role]?.test(title)) ||
+    cityDate(title, grammar === 2 && row.source === "austin-council-archives")
+      ?.date !== row.date
   )
     throw Error(
       "City publication PDF body identity unresolved; original retained unvalidated, no county fallback",

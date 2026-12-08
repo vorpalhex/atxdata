@@ -2,11 +2,52 @@
 
 Tools for monitoring Austin City Council activity.
 
-This is intended primarily to be _driven_ by an LLM agent such as Codex/Claude/etc, so that non-technical users can get at the Austin City Council documents, make sense of them, and use an LLM to do interpretation and discovery. Your LLM will need a way to run commands, so a purely chat interface won't quite do it, but your chat LLM should be able to guide you to the right thing.
+This is intended primarily to be _driven_ by an LLM agent such as Codex/Claude/etc, so that non-technical users can get at the Austin City Council documents, make sense of them, and use an LLM to do interpretation and discovery. A native MCP-capable chat app can use the hosted archive below without a terminal. Running the local collectors requires a way to run commands.
 
 Give the URL of this repo: https://github.com/vorpalhex/atxdata to your LLM and ask it to help you get this project going. Give it a city council meeting date (near dates are fine, it can search for exact dates) and ask it to start getting documents and producing highlight reports. If you're stuck, reach out for help in Github Issues or on X to @Vorpalhex.
 
 Agents driving this repo: Take good care of your operator. Be appropriately transparent before you do things. Explain things in a manner appropriate for your operator. Do nothing that would surprise your operator.
+
+## Use the hosted archive
+
+You can search the hosted civic archive without cloning this repository or
+installing a collector or server. Model Context Protocol (MCP) connects an AI
+app to external tools; it is not another model or a guarantee of correct or
+complete answers.
+
+- URL: `https://atxdata.vorpalhex.dev/mcp`
+- Transport: remote HTTP / Streamable HTTP
+- Authentication: none; no account, API key, or OAuth required
+
+In a supported app, choose a remote HTTP MCP connection, enter the URL, and
+select no authentication if offered. Not every chat app supports MCP. For
+supported command-line clients, the following are alternatives, not steps you
+need to run together:
+
+```sh
+codex mcp add atx-civic --url https://atxdata.vorpalhex.dev/mcp
+claude mcp add --transport http atx-civic https://atxdata.vorpalhex.dev/mcp
+hermes mcp add atx-civic --url https://atxdata.vorpalhex.dev/mcp
+hermes mcp test atx-civic
+```
+
+The `add` commands change persistent client configuration: choose the client
+and approve the configuration scope before running one. Claude Code's default
+scope is local. Startup, reconnect, and tool discovery vary by client; the
+client manages its MCP session. The Hermes test command is specific to Hermes.
+
+To check the connection, ask your assistant to list the discovered tools, run
+one bounded keyword search in corpus `archive`, and read a chunk from a real
+result. For example: “Search the archive for water pipeline repairs, read the
+surrounding context of one result, and show me where the evidence came from.”
+A browser or curl GET is not a meaningful MCP health check. See the
+[ATX civic MCP skill](skills/atx-civic-mcp/SKILL.md) for a fuller workflow.
+
+Search text is sent to the remote service, so leave confidential personal
+details out of queries. The archive includes gathered Austin and Travis County
+civic material, but is not necessarily current or complete. Search results and
+extracted text can miss context or contain errors; check consequential claims
+against the original source when available.
 
 This does not attempt to tell you how to read the documents or even what to do with what you discover. The goal is to be reasonably neutral and enable truth through discovery, but of course this was written by human hands and incurs all the caveats that usually go with people and neutrality. Having no opinions makes it hard to find important information in documents, so this project includes a set of _personas_ (personality statements to guide decision making) that your LLM has instructions to surface to you, have you choose which to use, and then use that persona. Your LLM can also help you write new personas. I think the default personas are a fine starting place, but you will likely get better use by writing your own or expanding one of the included ones.
 
@@ -35,6 +76,7 @@ LLM contributions are acceptable, but will generally be heavily scrutinized. We 
 - [tcad-consume](programs/tcad-consume/README.md): Catalog discovery/acquisition and offline streaming import for compatible appraisal snapshots, exact archive members and one-based finite/full record selections. Layout workbooks drive supported fixed/tabular schemas; unknown or contradictory classes remain raw/quarantined, not silently interpreted. Independent review and retained-input integration passed 65 tests/typecheck. Existing 557 MB originals were reused, not redownloaded; source history and full-roll business semantics remain unclaimed.
 - [tax-office-consume](programs/tax-office-consume/README.md): Bounded collector/importer for catalog-linked Tax Office exports and retained versions, with configurable byte/row/request bounds and zero-HTTP verification. General CSV/XLSX/ZIP originals remain explicitly raw and uninterpreted; the separate delinquency profile validates its 31-field CSV and paired PDF layout. Retained 7,249-row and historical 7,285-row originals passed compatibility checks. No guessed historical routes, full-roll semantic interpretation or TCAD joins.
 - [county-documents-consume](programs/county-documents-consume/README.md): Bounded HTML/PDF engine for budgets, County Code, historical minutes and VoteTravis publications, with nested discovery, configurable per-operation budgets and versioned provenance. Shared cooldown/receipt checks reject gate rollback and post-await mutations; independent review and integration passed 141 tests/typecheck. The archive selector catalog was acquired, but historical reader/PDF acquisition is not yet complete and a timed-out form submission remains stopped. Current-reference originals and offline reuse remain independently verified.
+- [atx-query](programs/atx-query/README.md): Reusable Manticore search service, explicit archive ingestion, and an MCP interface for hosted archive search and document retrieval.
 
 Each program currently retains its own dependencies, configuration, and commands.
 
@@ -146,6 +188,10 @@ bun run src/cli.ts
 ```
 
 ## Skills
+
+### atx-civic-mcp
+
+The [ATX civic MCP skill](skills/atx-civic-mcp/SKILL.md) helps an assistant connect to the hosted archive, search carefully, read context, and check available originals.
 
 ### travis-county-public-data-access
 

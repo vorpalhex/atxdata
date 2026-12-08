@@ -209,9 +209,13 @@ function scopedIdentity(text: string, row: Evidence): boolean {
   }
   return false;
 }
-export function requireTextIdentity(text: string, row: Evidence): void {
+export function requireTextIdentity(
+  text: string,
+  row: Evidence,
+  cityGrammar: 1 | 2 = 2,
+): void {
   if (cityPublication(row.source)) {
-    requireCityBody(text, row);
+    requireCityBody(text, row, cityGrammar);
     return;
   }
   if (row.source === "austin-financial-publications") {
